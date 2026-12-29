@@ -11,6 +11,8 @@ export function settings(){
   let s;
   try{s=JSON.parse(readFileSync(join(base,'config.json'),'utf8'));}catch{host.problem('KEY');}
   if(![s.secret,s.account,s.token].every(x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x)))host.problem('KEY');
+  if(s.cross!==undefined&&(s.until||s.cross===s.secret||typeof s.cross!=='string'||!/^[a-f0-9]{64}$/.test(s.cross)))host.problem('KEY');
+  if(s.provider&&(!s.pairPending||s.paired||s.until||s.external||s.fromV2))host.problem('PROVIDER');
   return s;
 }
 export async function local(action,params={},ms=30000){

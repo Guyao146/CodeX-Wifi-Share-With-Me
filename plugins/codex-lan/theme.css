@@ -84,7 +84,12 @@ aside{position:relative}
 #pairPeer{overflow-wrap:anywhere;text-align:center;font-size:13px;color:var(--muted)}
 #pairCode{margin:8px 0 16px;background:var(--soft);padding:15px 0;border-radius:13px;text-align:center;font:600 clamp(21px,6vw,31px)/1.3 ui-monospace,monospace;letter-spacing:.08em}
 #pairRisk{font-size:13px;color:var(--muted)}
-#pairError{color:var(--warn)}
+#pairError,#leaveCross,#pairRisk.crossRisk{color:var(--warn)}
+#pairSettings{display:grid;gap:6px;margin:16px 0 10px}
+#pairSettings label{color:var(--muted);font-size:12px}
+#pairSettings select{width:100%;min-width:0;padding:9px 10px;background:var(--soft);color:var(--ink);border:1px solid var(--line);border-radius:9px;font:inherit}
+#leaveCross{justify-self:start;font-size:13px;padding:4px 0}
+#pairDialog{max-height:90vh;overflow:auto}
 .pairActions{justify-content:flex-end;margin-top:20px}
 .pairActions button{padding:9px 16px;border:1px solid var(--line);border-radius:20px}
 #pairConfirm{background:var(--ink);color:var(--paper);border-color:transparent}

@@ -88,7 +88,7 @@ export async function connectShared(path,onEvent=()=>{}){
       socket.once('error',e=>{clearTimeout(timer);no(e);});
       socket.once('close',()=>{clearTimeout(timer);no(new Error('offline'));});
     });
-    const info=await rpc('initialize',{clientInfo:{name:'codex_lan',version:'3.6.1'},capabilities:{experimentalApi:true}},3000);
+    const info=await rpc('initialize',{clientInfo:{name:'codex_lan',version:'3.7.0'},capabilities:{experimentalApi:true}},3000);
     const match=/\/(\d+)\.(\d+)/.exec(info?.userAgent||'');
     if(!match||+match[1]===0&&+match[2]<180)problem('VERSION');
     write({method:'initialized'});ready=true;
@@ -110,7 +110,7 @@ export async function sharedAvailable(account){
   let conn;
   try{
     conn=await connectShared(path);
-    return await host.identity(conn.rpc)===account;
+    return await host.identity(conn.rpc,account)===account;
   }catch{return false;}finally{conn?.close();}
 }
 export function withExisting(driver,id,account,fn,notify,requireShared=false){
@@ -126,7 +126,7 @@ async function withThread(driver,account,fn,notify,{id,create=false,requireShare
   if(path){
     try{
       conn=await open(path,event=>{if(attached)notify?.(event);});
-      if(await driver.identity(conn.rpc)!==account)problem('MISMATCH');
+      if(await driver.identity(conn.rpc,account)!==account)problem('MISMATCH');
       // A new thread has no id to look up. Starting it here lets the desktop
       // receive thread/started; it can subscribe when the user opens the row.
       if(create||await isLoaded(conn.rpc,id)){
@@ -135,7 +135,7 @@ async function withThread(driver,account,fn,notify,{id,create=false,requireShare
       }
     }catch(e){
       // Never retry a submitted turn on a second process, even after disconnect.
-      if(attached||e.code==='MISMATCH'||e.code==='LOGIN')throw e;
+      if(attached||e.code==='MISMATCH'||e.code==='LOGIN'||e.code==='PROVIDER')throw e;
     }finally{conn?.close();}
   }
   if(requireShared)problem('SHARED');

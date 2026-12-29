@@ -147,8 +147,8 @@ function list(){
     if((filter||filterBy!=='all')&&!rows.length)continue;
     const group=node('section'),hidden=folded.has(device)&&!filter&&filterBy==='all';
     const head=node('button','device'+(hidden?' folded':''));
-    head.title=d.name+' · '+d.system;head.setAttribute('aria-expanded',String(!hidden));
-    head.append(icon('pc'),node('span','',d.name),node('i','dot'),icon('chevron'));
+    head.title=d.name+' · '+d.system+(d.cross?' · 跨账号组':'');head.setAttribute('aria-expanded',String(!hidden));
+    head.append(icon('pc'),node('span','',d.name+(d.cross?' · 跨账号':'')),node('i','dot'),icon('chevron'));
     head.onclick=()=>{if(hidden)folded.delete(device);else folded.add(device);query.value='';list();};
     group.append(head);
     if(!hidden){
@@ -180,7 +180,7 @@ function list(){
   $('stamp').previousElementSibling.style.background=states.size?'var(--green)':'var(--muted)';
   $('count').textContent=loading?'正在同步':count+' 个会话';
   $('summary').textContent=onHost?'本机实况':count?'选择会话继续工作':states.size?'已连接其他设备':'正在寻找其他电脑';
-  $('help').textContent=count?'从左侧选择会话。任务会继续在原电脑的项目目录中运行。':'保持两端在线，确认账号、工作区和设备组一致。';
+  $('help').textContent=count?'从左侧选择会话。任务会继续在原电脑的项目目录中运行。':'保持两端在线，在侧栏中配对可信设备。';
   if(onHost)$('help').textContent='选择本机会话查看进度。其他电脑通过插件发起的任务会显示在本机列表顶部。';
 }
 async function titles(d,revision=d.titleRevision){
@@ -231,17 +231,29 @@ function leave(reason){
   $('heading').textContent='远程会话';$('warning').textContent=reason;
   app.classList.remove('details','closed');
 }
-let pairInfo,pairBusy=false,pairRevision=0;
+let pairInfo,pairBusy=false,pairRevision=0,leavingCross=false;
 const pairDialog=$('pairDialog');
 function pairUI(p){
   pairInfo=p;
   const entry=$('pairButton');
   entry.hidden=!p;
   if(!p)return;
-  const join=p.pending,active=!!p.id;
-  const title=join?'加入设备组':'添加设备';
-  $('pairLabel').textContent=active?'配对中 · 查看短码':title;
-  entry.classList.toggle('highlight',join||active);
+  const active=!!p.id,done=p.stage==='done',scope=$('pairScope'),role=$('pairRole');
+  if(!p.member||active)leavingCross=false;
+  if(p.provider||active&&p.cross)scope.value='cross';
+  if(active&&!p.cross)scope.value='same';
+  const cross=active||done?!!p.cross:scope.value==='cross';
+  if(p.member)role.value='offer';
+  const join=active?p.role==='join':cross?role.value==='join':p.pending;
+  const title=leavingCross?'退出跨账号组':cross?'跨账号组':join?'加入设备组':'添加设备';
+  $('pairLabel').textContent=active?'配对中 · 查看短码':p.member?'设备配对 · 跨账号组已启用':p.provider?'设备配对':p.pending?'加入设备组':'添加设备';
+  entry.classList.toggle('highlight',!p.member&&p.pending||active);
+  $('pairSettings').hidden=active||done||p.disabled||leavingCross;
+  scope.disabled=!!p.provider||pairBusy;
+  role.disabled=pairBusy;
+  $('pairRoleLabel').hidden=role.hidden=!cross||!!p.member;
+  $('leaveCross').hidden=!p.member||!cross;
+  $('leaveCross').disabled=pairBusy;
   $('pairTitle').textContent=p.stage==='done'?'配对成功':title;
   const descriptions={
     idle:join?'在已信任的电脑点「添加设备」并开启配对，然后在这里查找。':'在新电脑上登录同一 ChatGPT 账号，选择相同工作区，再打开「加入设备组」。',
@@ -258,20 +270,32 @@ function pairUI(p){
     mismatch:'账号或工作区不一致，请确认两端的 Codex 登录后重试。',
     failed:'配对中断。请检查两端的账号、工作区与网络，确认设备是否在线后再试。'
   };
-  $('pairMessage').textContent=p.disabled?'当前使用独立 OpenAI 登录验证，请沿用原有设备组配置。':descriptions[p.stage]||'';
+  if(cross){
+    descriptions.idle=p.member?'已加入跨账号组。你可以邀请更多可信电脑，或让本机退出该组。':
+      join?'请在组内任意一台电脑开启跨账号邀请，然后点「查找跨账号组」。':'邀请另一台电脑创建独立的跨账号组。已有组请在上方改选「加入已有跨账号组」。';
+    descriptions.waiting='另一台电脑请选择「跨账号组」→「加入已有跨账号组」，然后查找并核对短码。';
+    descriptions.handshake='正在建立临时加密连接…';
+    descriptions.verify=join?'核对两端完整短码。一致后再申请加入整个跨账号组。':'核对另一台电脑显示的短码，等待对方申请加入跨账号组。';
+    descriptions.requested=join?'请在邀请端核对短码并允许跨账号共享。':'只允许自己信任的电脑加入。请再次核对两端完整短码。';
+    descriptions.done='已加入跨账号组。组内所有在线电脑将自动互通，原同账号组保持不变。';
+    descriptions.failed='配对中断。请检查网络、两端的配对模式及各自的本机登录或服务商设置。';
+  }
+  $('pairMessage').textContent=leavingCross?'本机将断开跨账号连接并移除本机保存的跨账号组密钥。原同账号组会自动重连。已发出的任务不会撤销。':p.disabled?'当前使用独立 OpenAI 登录验证，请沿用原有设备组配置。':descriptions[p.stage]||'';
   $('pairPeer').hidden=!p.peer;
   $('pairPeer').textContent=p.peer?'对方设备 · '+p.peer:'';
   $('pairCode').hidden=!p.code;
   $('pairCode').textContent=p.code||'';
-  $('pairRisk').hidden=p.disabled||p.stage==='done';
-  const mode=!active?(p.stage==='done'||p.disabled?'':join?'join':'offer'):
+  $('pairRisk').hidden=p.disabled||done||leavingCross;
+  $('pairRisk').classList.toggle('crossRisk',cross);
+  $('pairRisk').textContent=cross?'允许不同账号互通。组内所有成员都能查看本机可见会话、传输文件、运行任务、消耗本机额度并邀请新设备。仅限完全信任的电脑，短码不同请取消。':'入组后，组内设备可互相查看会话、传输文件并运行任务。短码不同请立即取消，不要把短码发给别人。';
+  const mode=leavingCross?'leave-cross':!active?(done||p.disabled?'':cross?(join?'cross-join':'cross-offer'):join?'join':'offer'):
     join&&p.stage==='verify'?'request':!join&&p.stage==='requested'?'approve':'';
   const ok=$('pairConfirm');
   ok.hidden=!mode;
-  ok.textContent=({join:'查找设备',offer:'开启配对',request:'短码一致，申请加入',approve:'允许加入'})[mode]||'';
+  ok.textContent=({'leave-cross':'确认退出','cross-join':'查找跨账号组','cross-offer':'开启跨账号邀请',join:'查找设备',offer:'开启配对',request:cross?'短码一致，申请跨账号加入':'短码一致，申请加入',approve:cross?'允许跨账号共享':'允许加入'})[mode]||'';
   ok.disabled=pairBusy;
   ok.onclick=()=>{if(mode)void pairAction(mode,p.id);};
-  $('pairCancel').textContent=active?'取消配对':p.stage==='done'?'完成':'关闭';
+  $('pairCancel').textContent=leavingCross?'取消':active?'取消配对':p.stage==='done'?'完成':'关闭';
   $('pairCancel').disabled=pairBusy||p.stage==='sent';
   timeLeft();
 }
@@ -286,16 +310,23 @@ async function pairAction(mode,id=''){
   $('pairCancel').disabled=$('pairConfirm').disabled=true;
   try{
     pairInfo=await call('pair',{mode,id});
-    if(mode==='cancel')pairDialog.close();
+    if(['cancel','leave-cross','dismiss'].includes(mode))pairDialog.close();
   }catch(e){$('pairError').textContent=e.message;}
   finally{pairBusy=false;pairRevision++;pairUI(pairInfo);void update();}
 }
+$('pairScope').onchange=$('pairRole').onchange=()=>{leavingCross=false;pairUI(pairInfo);};
+$('leaveCross').onclick=()=>{leavingCross=true;pairUI(pairInfo);};
 $('pairButton').onclick=()=>{
+  leavingCross=false;
+  $('pairScope').value=pairInfo.provider||pairInfo.member?'cross':'same';
+  $('pairRole').value=pairInfo.pending&&!pairInfo.member?'join':'offer';
   $('pairError').textContent='';
   pairUI(pairInfo);pairDialog.showModal();void update();
 };
 $('pairCancel').onclick=()=>{
-  if(pairInfo?.id)void pairAction('cancel',pairInfo.id);
+  if(leavingCross){leavingCross=false;pairUI(pairInfo);}
+  else if(pairInfo?.id)void pairAction('cancel',pairInfo.id);
+  else if(pairInfo?.stage==='done')void pairAction('dismiss');
   else pairDialog.close();
 };
 pairDialog.oncancel=e=>{e.preventDefault();$('pairCancel').click();};
@@ -335,7 +366,7 @@ async function update(force=false){
     for(const d of info.devices.sort((a,b)=>a.name.localeCompare(b.name))){
       if(!states.has(d.id))states.set(d.id,{...d,rows:new Map(),updated:0});
       const state=states.get(d.id);
-      state.events=d.events;state.files=d.files;state.queue=d.queue;state.fork=d.fork;
+      state.cross=d.cross;state.events=d.events;state.files=d.files;state.queue=d.queue;state.fork=d.fork;
       for(const update of d.lamps||[]){
         if(!Object.hasOwn(lampNames,update.state))continue;
         const item=state.rows.get(update.id);

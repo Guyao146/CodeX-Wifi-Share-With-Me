@@ -99,6 +99,13 @@
 </div>
 <dialog id="pairDialog" aria-labelledby="pairTitle" aria-describedby="pairMessage">
 <div class="pairHead"><svg><use href="#network"/></svg><h2 id="pairTitle"></h2><span id="pairTime"></span></div>
+<div id="pairSettings">
+<label for="pairScope">共享范围</label>
+<select id="pairScope"><option value="same">同账号与工作区</option><option value="cross">跨账号组 · 含 API 和自定义接口</option></select>
+<label for="pairRole" id="pairRoleLabel">本机操作</label>
+<select id="pairRole"><option value="offer">创建跨账号组并邀请</option><option value="join">加入已有跨账号组</option></select>
+<button id="leaveCross" hidden>退出跨账号组</button>
+</div>
 <p id="pairMessage" role="status"></p>
 <div id="pairPeer" hidden></div><div id="pairCode" hidden></div>
 <p id="pairRisk">入组后，组内设备可互相查看会话、传输文件并运行任务。短码不同请立即取消，不要把短码发给别人。</p>

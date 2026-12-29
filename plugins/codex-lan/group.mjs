@@ -14,10 +14,26 @@ function folderBelow(dir,root) {
 export function savePair(base,previous,key,identity){
   const file=join(base,'config.json');
   const disk=JSON.parse(readFileSync(file,'utf8'));
-  if(!previous.pairPending||previous.paired||previous.until||previous.fromV2||previous.external||
+  if(previous.provider||!previous.pairPending||previous.paired||previous.until||previous.fromV2||previous.external||
     JSON.stringify(disk)!==JSON.stringify(previous)||existsSync(join(base,'devices.key'))||
     !Buffer.isBuffer(key)||key.length!==32||check(Buffer.from(previous.secret,'hex'),identity)!==previous.account)host.problem('PAIR');
   const next={...previous,secret:key.toString('hex'),account:check(key,identity),paired:true,pairPending:false};
+  return commit(base,file,next);
+}
+// Store an independent group key. Never give a cross-account member the
+// original group's secret, or silently replace another cross-account group.
+export function saveCross(base,previous,key,identity){
+  const file=join(base,'config.json');
+  const disk=JSON.parse(readFileSync(file,'utf8'));
+  if(previous.until||JSON.stringify(disk)!==JSON.stringify(previous)||
+     check(Buffer.from(previous.secret,'hex'),identity)!==previous.account||
+     (key===null?!previous.cross:previous.cross||!Buffer.isBuffer(key)||key.length!==32||key.toString('hex')===previous.secret))host.problem('PAIR');
+  const next={...previous};
+  if(key===null)delete next.cross;
+  else next.cross=key.toString('hex');
+  return commit(base,file,next);
+}
+function commit(base,file,next){
   const tmp=join(base,'config-'+randomBytes(12).toString('hex'));
   writeFileSync(tmp,JSON.stringify(next),{mode:0o600,flag:'wx'});
   try{renameSync(tmp,file);}catch(e){try{unlinkSync(tmp);}catch{}throw e;}

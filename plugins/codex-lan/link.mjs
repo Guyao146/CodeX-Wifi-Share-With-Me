@@ -3,7 +3,7 @@ import {createSocket} from 'node:dgram';
 import {networkInterfaces,hostname} from 'node:os';
 import {isIPv4} from 'node:net';
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
-const group='239.255.76.72',marker='codex-lan-v3';
+const group='239.255.76.72',marker='codex-lan-v3',crossMarker='codex-lan-cross-v1';
 export const UDP=46882,TCP=46883;
 const tlsOpts={minVersion:'TLSv1.3',maxVersion:'TLSv1.3',ciphers:'TLS_AES_128_GCM_SHA256'};
 const mac=(key,value)=>createHmac('sha256',key).update(value).digest();
@@ -38,11 +38,12 @@ export function localNets(){
   return out;
 }
 const failure=code=>Object.assign(new Error(code),{code});
-export function mesh({key,handler,pair,pendingPair=false,nets=localNets(),port=TCP,discoveryPort=UDP,name=hostname(),system=process.platform,manual=false}){
+export function mesh({key,crossKey,handler,pair,pendingPair=false,nets=localNets(),port=TCP,discoveryPort=UDP,name=hostname(),system=process.platform,manual=false}){
   const self=uid(),peers=new Map(),dialing=new Map(),sockets=new Set(),servers=[],senders=[];
   let disposed=false,udp,tick,problem='',count=0;
   const visible=ip=>nets.some(net=>net.has(ip));
-  function accept(socket,outgoing,expected){
+  const incoming=new WeakMap();
+  function accept(socket,outgoing,expected,cross=false){
     if(disposed||!visible(socket.remoteAddress)||socket.getProtocol()!=='TLSv1.3'||!socket.isSessionReused()){socket.destroy();return;}
     sockets.add(socket);
     const pending=new Map();
@@ -72,7 +73,7 @@ export function mesh({key,handler,pair,pendingPair=false,nets=localNets(),port=T
         const preferred=outgoing===(self<v.hello);
         if(existing&&(existing.preferred||!preferred))return socket.destroy();
         if(existing)existing.socket.destroy();
-        peer={id:v.hello,preferred,name:label(v.name),system:label(v.system),extended:v.features===31,signals:v.signals===true,fork:v.fork===true,queue:v.queue===true,files:v.files===true,pictures:v.pictures===true,socket,request};
+        peer={id:v.hello,cross,preferred,name:label(v.name),system:label(v.system),extended:v.features===31,signals:v.signals===true,fork:v.fork===true,queue:v.queue===true,files:v.files===true,pictures:v.pictures===true,socket,request};
         peers.set(peer.id,peer);
         socket.setTimeout(24000);
         heartbeat=setInterval(()=>send({ping:1}),7000);
@@ -83,7 +84,7 @@ export function mesh({key,handler,pair,pendingPair=false,nets=localNets(),port=T
       if(!/^[a-f0-9]{24}$/.test(v.rid)||!['list','view','send','watch','interrupt','models','create','fork','follow','signals','image','upload','discard','enqueue','outbox','unqueue'].includes(v.action))return socket.destroy();
       if(active>=6)return send({reply:v.rid,error:'LIMIT'});
       active++;
-      Promise.resolve().then(()=>handler(v.action,v.params,peer.id)).then(
+      Promise.resolve().then(()=>handler(v.action,v.params,peer.cross?'cross:'+peer.id:peer.id)).then(
         data=>send({reply:v.rid,data}),
         e=>send({reply:v.rid,error:/^[A-Z_]{1,25}$/.test(e.code)?e.code:'HOST'})
       ).finally(()=>active--);
@@ -104,38 +105,43 @@ export function mesh({key,handler,pair,pendingPair=false,nets=localNets(),port=T
     });
     send({hello:self,name,system,features:31,signals:true,fork:true,pictures:true,files:true,queue:true});
   }
-  function dial(ip,id,targetPort=port){
-    if(disposed||pendingPair||!visible(ip)||id===self||peers.has(id)||dialing.has(ip)||dialing.size>10)return;
-    const s=tls.connect({...tlsOpts,host:ip,port:targetPort,pskCallback:()=>({identity:marker,psk:key}),checkServerIdentity:()=>undefined},
-      ()=>{dialing.delete(ip);accept(s,true,id);});
+  function dial(ip,id,targetPort=port,cross=false){
+    if(disposed||(cross?!crossKey:pendingPair)||!visible(ip)||id===self||peers.has(id)||dialing.has(ip)||dialing.size>10)return;
+    const s=tls.connect({...tlsOpts,host:ip,port:targetPort,pskCallback:()=>({identity:cross?crossMarker:marker,psk:cross?crossKey:key}),checkServerIdentity:()=>undefined},
+      ()=>{dialing.delete(ip);accept(s,true,id,cross);});
     dialing.set(ip,s);
     s.setTimeout(4000);s.on('timeout',()=>s.destroy());
     s.on('error',()=>s.destroy());s.on('close',()=>{if(dialing.get(ip)===s)dialing.delete(ip);});
   }
   async function start(){
     if(!nets.length)throw failure('NETWORK');
-    if(!pendingPair)for(const net of nets){
-      const server=tls.createServer({...tlsOpts,handshakeTimeout:4000,pskCallback:(socket,identity)=>identity===marker&&visible(socket.remoteAddress)?key:null},s=>accept(s,false));
+    if(!pendingPair||crossKey)for(const net of nets){
+      const server=tls.createServer({...tlsOpts,handshakeTimeout:4000,pskCallback:(socket,identity)=>{
+        if(!visible(socket.remoteAddress))return null;
+        if(identity===marker&&!pendingPair){incoming.set(socket,false);return key;}
+        if(identity===crossMarker&&crossKey){incoming.set(socket,true);return crossKey;}
+        return null;
+      }},s=>incoming.has(s)?accept(s,false,undefined,incoming.get(s)):s.destroy());
       server.maxConnections=24;
       server.on('tlsClientError',(_err,s)=>s.destroy());
       const listening=await new Promise(ok=>{server.on('error',()=>ok(false));server.listen(port,net.address,()=>ok(true));});
       if(listening)servers.push(server);
     }
-    if(!pendingPair&&!servers.length)throw failure('PORT');
+    if((!pendingPair||crossKey)&&!servers.length)throw failure('PORT');
     if(manual)return;
     udp=createSocket({type:'udp4',reuseAddr:true});
     udp.on('error',()=>{problem='UDP';});
     udp.on('message',(buf,src)=>{
       if(disposed||buf.length>180||!visible(src.address))return;
       const data=buf.toString('ascii');
-      if(data.startsWith('codex-lan-pair-v1 ')){pair?.receive(data,src.address);return;}
-      if(pendingPair)return;
-      const id=verify(key,data);
+      if(data.startsWith('codex-lan-pair-')){pair?.receive(data,src.address);return;}
+      const normal=!pendingPair&&verify(key,data);
+      const id=normal||(crossKey&&verify(crossKey,data));
       if(!id||id===self||peers.has(id))return;
       count++;
       if(!dialing.has(src.address)){
-        dial(src.address,id);
-        if(src.port===discoveryPort)udp.send(beacon(key,self),discoveryPort,src.address,()=>{});
+        dial(src.address,id,port,!normal);
+        if(src.port===discoveryPort)udp.send(beacon(normal?key:crossKey,self),discoveryPort,src.address,()=>{});
       }
     });
     await new Promise((ok,no)=>{udp.once('error',()=>no(failure('UDP')));udp.bind(discoveryPort,'0.0.0.0',ok);});
@@ -156,6 +162,7 @@ export function mesh({key,handler,pair,pendingPair=false,nets=localNets(),port=T
   function announce(){
     if(disposed||!udp)return;
     if(!pendingPair)broadcast(beacon(key,self));
+    if(crossKey)broadcast(beacon(crossKey,self));
     const offer=pair?.invitation();
     if(offer)broadcast(offer);
   }
@@ -169,5 +176,9 @@ export function mesh({key,handler,pair,pendingPair=false,nets=localNets(),port=T
     for(const s of [...sockets,...dialing.values()])s.destroy();
     peers.clear();dialing.clear();
   }
-  return {start,close,announce,dial,peers,self,servers,stats:()=>({networkCount:nets.length,seen:count,problem})};
+  function addCross(k){
+    if(crossKey||pendingPair||!Buffer.isBuffer(k)||k.length!==32)return false;
+    crossKey=k;announce();return true;
+  }
+  return {start,close,announce,dial,peers,self,servers,addCross,stats:()=>({networkCount:nets.length,seen:count,problem})};
 }

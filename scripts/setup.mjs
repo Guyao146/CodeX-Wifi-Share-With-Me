@@ -10,7 +10,13 @@ import {message} from '../plugins/codex-lan/conversation.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const readVersion = dir => JSON.parse(readFileSync(join(dir,'plugins/codex-lan/plugin.json'),'utf8')).version;
 
-export function plan({previous, legacy, group, external, first, fromV2, oidc, joining}) {
+export function plan({previous, legacy, group, external, first, fromV2, oidc, joining, provider}) {
+  if (provider || previous?.provider) {
+    if (first || fromV2 || legacy || group || external || oidc ||
+        (previous && (!previous.provider || !previous.pairPending || previous.paired || previous.until || previous.fromV2 || previous.external)))
+      throw Error('服务商模式不可覆盖已有账号或设备组，请在独立用户环境使用。');
+    return 'provider';
+  }
   if (joining || previous?.pairPending || previous?.paired) {
     if (first || fromV2 || legacy || group || external || oidc || previous?.until || previous?.fromV2 || previous?.external ||
         (previous && (!!previous.pairPending === !!previous.paired || joining && previous.paired)))
@@ -41,9 +47,9 @@ function run(...args) {
 
 async function main() {
   const flags = new Set(process.argv.slice(2));
-  if ([...flags].some(f => !['--check','--apply','--first','--join','--from-v2','--desktop'].includes(f))
+  if ([...flags].some(f => !['--check','--apply','--first','--join','--provider','--from-v2','--desktop'].includes(f))
     || flags.has('--apply') && flags.has('--check'))
-    throw Error('用法 node scripts/setup.mjs [--check | --apply] [--first | --join | --from-v2] [--desktop]');
+    throw Error('用法 node scripts/setup.mjs [--check | --apply] [--first | --join | --provider | --from-v2] [--desktop]');
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || major === 22 && minor < 13) throw Error('需要 Node.js 22.13 或更新版本。');
   const desktop = flags.has('--desktop');
@@ -58,7 +64,7 @@ async function main() {
   const keyPath = external ? resolve(external) : join(base,'devices.key');
   const group = existsSync(keyPath);
   const mode = plan({previous, legacy:existsSync(join(dirname(base),'v2','config.json')),
-    group, external, joining:flags.has('--join'), first:flags.has('--first'), fromV2:flags.has('--from-v2'),
+    group, external, provider:flags.has('--provider'), joining:flags.has('--join'), first:flags.has('--first'), fromV2:flags.has('--from-v2'),
     oidc:process.env.CODEX_LAN_OIDC_CLIENT_ID});
   if (mode !== 'legacy' && (group || external)) {
     const st = lstatSync(keyPath, {throwIfNoEntry:false});
@@ -67,12 +73,12 @@ async function main() {
   }
   const version = readVersion(root);
   console.log('Codex LAN', version, '·', process.platform, '· Node.js', process.version);
-  const labels = {first:'创建新组',join:'使用预先放好的组文件',upgrade:'沿用本机设备组',
+  const labels = {provider:'服务商模式，仅允许手动授权的跨账号组',first:'创建新组',join:'使用预先放好的组文件',upgrade:'沿用本机设备组',
     legacy:'沿用旧版设备组',pending:'等待在面板中核对短码',paired:'沿用已配对的设备组','need-group':'用 --join 加入已有组或 --first 建立新组',
     'confirm-legacy':'检测到 2.0 配置，请核对后使用 --from-v2'};
   console.log('安装方式 ·',labels[mode]);
-  await host.withServer(host.identity);
-  console.log('已识别本机 Codex 账号和工作区。');
+  await host.withServer(rpc=>host.current(rpc,{provider:mode==='provider'}));
+  console.log(mode==='provider'?'已识别本机 Codex 服务商。':'已识别本机 Codex 账号和工作区。');
   let status;
   if (previous) {
     try { status = await local('status',{},3000); }
@@ -91,7 +97,7 @@ async function main() {
   let current = false;
   try { current = status?.version === version && readVersion(installed) === version && !status.status; } catch {}
   if (current) console.log('当前版本已运行，跳过重装。');
-  else run('lan.mjs','install','--no-open',...(mode==='legacy'?['--from-v2']:mode==='pending'?['--join']:[]));
+  else run('lan.mjs','install','--no-open',...(mode==='provider'?['--provider']:mode==='legacy'?['--from-v2']:mode==='pending'?['--join']:[]));
   if (desktop) {
     const entry = process.platform==='win32' ? join(base,'native','CodexLanDesktop.exe')
       : join(homedir(),'.local','share','applications','codex-lan-shared-chatgpt.desktop');
@@ -102,7 +108,8 @@ async function main() {
   run('lan.mjs','doctor');
   const verified = await local('status');
   if (verified.version !== version || verified.status) throw Error('服务状态异常，请查看诊断结果。');
-  if (verified.pairing?.pending) console.log('请在已信任电脑点「添加设备」，再在本机点「加入设备组」。');
+  if (mode==='provider'&&!verified.pairing?.member) console.log('打开「局域网会话」→「设备配对」，在两台电脑上核对短码后加入跨账号组。');
+  else if (verified.pairing?.pending&&!verified.pairing?.member) console.log('请在已信任电脑点「添加设备」，再在本机点「加入设备组」。');
   else if (!verified.devices.length) console.log('本机已就绪，尚未验证跨设备连接。');
   else console.log('已发现可信设备，尚未发送测试消息。');
 }

@@ -14,6 +14,7 @@ import {mkdtemp,rm,writeFile,mkdir,chmod} from 'node:fs/promises';
 import {listenArgs} from '../plugins/codex-lan/relay.mjs';
 import {connectShared,isLoaded} from '../plugins/codex-lan/shared.mjs';
 import {desktopSocket,runtimeRoot} from '../plugins/codex-lan/native.mjs';
+import host from '../plugins/codex-lan/host.cjs';
 import {conversations} from '../plugins/codex-lan/conversation.mjs';
 const id='01912345-1111-7777-8888-123456789abc';
 test('仅转换桌面默认传输，保留配置覆盖，跳过显式监听、代理和登录流程',()=>{
@@ -217,6 +218,25 @@ const config='model_provider = "local_test"\nmodel = "gpt-6.3-astra"\n[model_pro
       assert.ok(listed.data.some(t=>t.id===created.id&&t.preview.includes('remote sidebar fixture')));
       const latest=await service('watch',{id:created.id,requestId:freshRequest});
       assert.equal(latest.partial,'demo OK');assert.equal(latest.error,null);
+      // The isolated provider has no ChatGPT session and no external credentials.
+      await assert.rejects(host.identity(b.rpc),{code:'LOGIN'});
+      const {identity}=await host.current(b.rpc,{provider:true});
+      assert.equal(host.providerId(identity),'local_test');
+      const provider=conversations(identity,{
+        ...host,newDirectory:()=>home,sharedConnection:(_,note)=>connectShared(path,note),
+        withServer:async fn=>fn(b.rpc)
+      });
+      const localId='f'.repeat(32);
+      const started=await provider('create',{requestId:localId,text:'provider fixture'});
+      assert.equal(started.shared,true);
+      await until(()=>events.some(e=>e.method==='thread/readState/changed'&&e.params.threadId===started.id));
+      const rows=await provider('list',{});
+      assert.ok(rows.items.some(r=>r.id===started.id));
+      assert.equal((await provider('watch',{id:started.id,requestId:localId})).partial,'demo OK');
+      const again='e'.repeat(32);
+      await provider('send',{id:started.id,requestId:again,text:'provider followup'});
+      await until(()=>events.filter(e=>e.method==='thread/readState/changed'&&e.params.threadId===started.id).length>=2);
+      assert.equal((await provider('watch',{id:started.id,requestId:again})).partial,'demo OK');
     }finally{b.close();child.stdin.end();}
     const [code]=await exit;assert.equal(code,0);
     await delay(100);

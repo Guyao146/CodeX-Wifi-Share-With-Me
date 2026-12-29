@@ -16,21 +16,24 @@ const here=dirname(fileURLToPath(import.meta.url));
 const dir=join(base,'app');
 const cmd=process.argv[2]||'open';
 async function prepare(){
-  const {identity,email}=await host.withServer(host.current);
   const group=process.env.CODEX_LAN_GROUP_FILE;
   const client=process.env.CODEX_LAN_OIDC_CLIENT_ID;
   const previous=existsSync(join(base,'config.json'))?settings():null;
+  const provider=process.argv.includes('--provider')||!!previous?.provider;
+  if(provider&&(group||client||previous&&!previous.provider||process.argv.includes('--from-v2')))host.problem('PROVIDER');
+  const {identity,email}=await host.withServer(rpc=>host.current(rpc,{provider}));
   const fromV2=process.argv.includes('--from-v2')||(!group&&previous?.fromV2===true);
   if(previous?.external&&!group&&!fromV2)host.problem('KEY');
   if(previous?.until&&!client)host.problem('OIDC');
   const verified=client?await signIn(client,email,launch,Number(process.env.CODEX_LAN_OIDC_PORT||0)):undefined;
-  if(await host.withServer(host.identity)!==identity)host.problem('MISMATCH');
+  if(await host.withServer(rpc=>host.identity(rpc,identity))!==identity)host.problem('MISMATCH');
   mkdirSync(base,{recursive:true,mode:0o700});
-  const {key,created,pairPending,paired}=groupKey({base,source:here,identity,fromV2,group,verified,previous,joining:process.argv.includes('--join')});
+  const {key,created,pairPending,paired}=groupKey({base,source:here,identity,fromV2,group,verified,previous,joining:provider||process.argv.includes('--join')});
   if(created)console.log('已生成个人设备组文件。请保管好',join(base,'devices.key'),'，不要放入公开仓库。');
   const account=createHmac('sha256',key).update('check:'+identity).digest('hex');
+  if(previous?.cross&&previous.account!==account)host.problem('MISMATCH');
   const [bin,...prefix]=host.codexBin();
-  const config={bin:prefix.length||process.platform==='win32'?'':bin,account,secret:key.toString('hex'),token:randomBytes(32).toString('hex'),until:verified?.until??null,fromV2,external:!!group,pairPending,paired};
+  const config={provider,cross:previous?.cross,bin:prefix.length||process.platform==='win32'?'':bin,account,secret:key.toString('hex'),token:randomBytes(32).toString('hex'),until:verified?.until??null,fromV2,external:!!group,pairPending,paired};
   mkdirSync(base,{recursive:true,mode:0o700});
   if(process.platform!=='win32')chmodSync(base,0o700);
   if(existsSync(join(base,'config.json'))){
@@ -68,23 +71,27 @@ async function prepare(){
     }
     throw e;
   }
-  console.log('已安装局域网会话 3.6.1。',verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「加入设备组」并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
+  console.log('已安装局域网会话 3.7.0。',provider?'使用服务商模式。请打开「设备配对」加入跨账号组。':verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「加入设备组」并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
 }
 async function doctor(){
   console.log('系统',process.platform,'· Node.js',process.version);
   const [bin,...prefix]=host.codexBin();
   console.log(execFileSync(bin,[...prefix,'--version'],{encoding:'utf8',timeout:8000}).trim());
-  const account=await host.withServer(host.identity);console.log('可识别 Codex 账号与工作区。');
-  console.log(await sharedAvailable(account)?'可连接同账号共享进程。具体会话以面板标记为准。':'未检测到同账号共享进程。原生窗口可能只显示占用标记。');
+  const provider=!!settings().provider;
+  const account=await host.withServer(async rpc=>(await host.current(rpc,{provider})).identity);
+  console.log(provider?'已识别本机 Codex 服务商。':'可识别 Codex 账号与工作区。');
+  console.log(await sharedAvailable(account)?'可连接本机共享进程。具体会话以面板标记为准。':'未检测到同账号共享进程。原生窗口可能只显示占用标记。');
   const state=await local('status');
   console.log('服务版本',state.version,'· 本机网卡',state.networkCount,'· 在线设备',state.devices.length,'· 匹配的发现通知',state.seen);
-  if(state.pairing?.pending)console.log('等待配对。打开局域网会话，点击「加入设备组」。');
+  if(state.pairing?.member)console.log('跨账号组已启用。');
+  else if(provider)console.log('请在「设备配对」中加入跨账号组。');
+  else if(state.pairing?.pending)console.log('等待配对。打开局域网会话，点击「加入设备组」。');
   if(state.notices)console.log('系统通知',({all:'已开启',attention:'仅需处理',off:'关闭'})[state.notices.mode],state.notices.error||'');
   if(state.status)console.log(state.status);
   await host.withServer(async rpc=>{
     const {data}=await rpc('mcpServerStatus/list',{serverName:'codex-lan'});
     const p=data?.find(s=>s.name==='codex-lan');
-    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.resources?.some(r=>r.uri.endsWith('/auto-v361.html')))host.problem('VERSION');
+    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.resources?.some(r=>r.uri.endsWith('/auto-v37.html')))host.problem('VERSION');
     console.log('Codex 已加载新版侧栏入口和面板。');
   });
 }
@@ -105,7 +112,7 @@ async function main(){
   if(!['install','open','start'].includes(cmd))throw new Error('用法 node lan.mjs [install | open | start | doctor | desktop-setup | stop]');
   if(cmd==='install')await prepare();
   await start();let status=await local('scan');
-  console.log(status.status||'已启用自动发现。等待同一账号、工作区和设备组的其他电脑。');
+  console.log(status.status||'已启用自动发现。等待已授权的设备上线。');
   if(cmd!=='start'&&!process.argv.includes('--no-open'))launch(origin+'/#'+settings().token);
 }
 main().catch(e=>{console.error(e.code==='ENOENT'?'缺少安装文件或 Codex 命令，请确认解压完整。':e.code?message(e):e.status!=null?'插件安装失败。请检查上方 Codex 输出。':e.message);process.exitCode=1;});

@@ -1,4 +1,5 @@
 'use strict';
+const {createHash}=require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const { createInterface } = require('node:readline');
 
@@ -117,7 +118,7 @@ async function withServer(fn, onEvent=()=>{}) {
     });
   }
   try {
-    const info=await rpc('initialize',{clientInfo:{name:'codex_lan',version:'3.6.1'},capabilities:{experimentalApi:true}});
+    const info=await rpc('initialize',{clientInfo:{name:'codex_lan',version:'3.7.0'},capabilities:{experimentalApi:true}});
     write({method:'initialized'});
     const match=/\/(\d+)\.(\d+)/.exec(info?.userAgent||'');
     // Older releases can silently ignore currentAccountOnly. Restrict this helper
@@ -130,15 +131,33 @@ async function withServer(fn, onEvent=()=>{}) {
     child.once('exit',()=>clearTimeout(timer));
   }
 }
-async function current(rpc) {
+function providerId(expected){
+  return typeof expected==='string'&&expected.startsWith('provider:')?expected.split(':')[1]:undefined;
+}
+async function current(rpc,{provider=false}={}) {
   const {sessions,activeSessionId}=await rpc('accountSession/list',{refreshWorkspaceMetadata:false});
   const active=sessions?.filter(s=>s.isActive && activeSessionId && activeSessionId===s.sessionId);
+  if(provider){
+    // A local provider is an explicit installation mode, never an automatic
+    // fallback after a ChatGPT login or workspace check fails.
+    if(!Array.isArray(sessions)||activeSessionId||sessions.some(s=>s.isActive))problem('PROVIDER');
+    const a=await rpc('account/read',{refreshToken:false});
+    const {config}=await rpc('config/read',{includeLayers:false,excludeOrigins:true});
+    const id=config?.model_provider??'openai';
+    if(typeof id!=='string'||!(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}$/).test(id)||a.userId)problem('PROVIDER');
+    const custom=Object.hasOwn(config?.model_providers||{},id)?config.model_providers[id]:null;
+    if(a.account?.type!=='apiKey'&&!(a.account===null&&a.requiresOpenaiAuth===false&&custom&&id!=='openai'))problem('PROVIDER');
+    // Neither provider configuration nor its URL leaves this process.
+    const scope=createHash('sha256').update(JSON.stringify([id,a.account?.type||'custom',custom?.base_url||'',
+      process.env.CODEX_HOME||join(homedir(),'.codex')])).digest('hex');
+    return {identity:'provider:'+id+':'+scope};
+  }
   const a=active?.[0];
   if(active?.length!==1 || !a.userId || !a.selectedWorkspaceAccountId) problem('LOGIN');
   if(!a.workspaces?.some(w=>w.accountId===a.selectedWorkspaceAccountId && !w.isDeactivated)) problem('LOGIN');
   return {identity:JSON.stringify([a.userId,a.selectedWorkspaceAccountId]),email:a.email};
 }
-async function identity(rpc){return (await current(rpc)).identity;}
+async function identity(rpc,expected){return (await current(rpc,{provider:!!providerId(expected)})).identity;}
 function titleText(value) {
   if(typeof value!=='string')return '';
   return value.replace(/[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]/g,' ').trim();
@@ -154,15 +173,18 @@ function safeName(t) {
 }
 async function collect(rpc,action,expected,id,after,includeState=false) {
   if(!['list','resume','view','workspace'].includes(action) || (action!=='list' && !uuid.test(id))) problem('REQUEST');
-  const key=await identity(rpc);
+  const key=await identity(rpc,expected);
   if(key!==expected) problem('MISMATCH');
   const opts={archived:false, currentAccountOnly:true, useStateDbOnly:true,sortKey:'updated_at',limit:100};
   if(action!=='list') opts.includedThreadIds=[id];
+  const provider=providerId(expected);
+  if(provider)opts.modelProviders=[provider];
   const items=[], seen=new Set();
   let cursor=after, chosen;
   for(let page=0;page<2;page++){
     const res=await rpc('thread/list',{...opts,cursor});
     for(const t of res.data){
+      if(provider&&t.modelProvider!==provider)continue;
       if(!uuid.test(t.id) || t.ephemeral || t.parentThreadId || t.attachedToThreadId || seen.has(t.id)) continue;
       seen.add(t.id);
       if(action!=='list'){
@@ -175,7 +197,7 @@ async function collect(rpc,action,expected,id,after,includeState=false) {
     cursor=res.nextCursor;
     if(!cursor || action!=='list') break;
   }
-  if(await identity(rpc)!==key) problem('MISMATCH');
+  if(await identity(rpc,expected)!==key) problem('MISMATCH');
   if(action==='list') return {items,next:cursor||null};
   if(!chosen) problem('GONE');
   if(action==='view')return {id:chosen.id,cwd:chosen.cwd,model:chosen.model||'',effort:chosen.reasoningEffort||'',time:chosen.updatedAt,status:chosen.status};
@@ -188,4 +210,4 @@ function newDirectory(){
   mkdirSync(root,{recursive:true,mode:0o700});
   return mkdtempSync(join(root,'chat-'));
 }
-module.exports={withServer,current,identity,collect,uuid,codexBin,problem,newDirectory,rpcFailure,hasWriter,writerHeld};
+module.exports={withServer,current,identity,providerId,collect,uuid,codexBin,problem,newDirectory,rpcFailure,hasWriter,writerHeld};

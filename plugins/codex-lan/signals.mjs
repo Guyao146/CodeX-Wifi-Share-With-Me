@@ -64,7 +64,7 @@ export function signalReader(driver,account,jobs){
     for(let i=0;i<items.length;i+=4){
       rows.push(...await Promise.all(items.slice(i,i+4).map(t=>read(rpc,t,now))));
     }
-    if(driver.identity&&await driver.identity(rpc)!==account)host.problem('MISMATCH');
+    if(driver.identity&&await driver.identity(rpc,account)!==account)host.problem('MISMATCH');
     return rows;
   };
 }

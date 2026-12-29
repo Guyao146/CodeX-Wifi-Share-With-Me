@@ -33,6 +33,34 @@ function mock(who=()=>user,turns=[]) {
  })};
  return driver;
 }
+test('服务商模式保留账号过滤，严格限制服务商，不接受登录失效、切换接口或另一个活动账号',async()=>{
+ let type='apiKey',provider='openai',active=false,url='http://127.0.0.1:9000/v1';
+ const rpc=async(method,p)=>{
+   if(method==='accountSession/list')return {sessions:active?[user]:[],activeSessionId:active?'1':null};
+   if(method==='account/read')return {account:type?{type}:null,userId:null,requiresOpenaiAuth:provider==='openai'};
+   if(method==='config/read')return {config:{model_provider:provider,model_providers:{demo:{base_url:url}}}};
+   if(method==='thread/list'){
+     assert.equal(p.currentAccountOnly,true);assert.deepEqual(p.modelProviders,[provider]);
+     return {data:[{...item,modelProvider:provider},{...item,id:'01912345-1111-7777-8888-123456789abd',modelProvider:'other'}]};
+   }
+   assert.fail(method);
+ };
+ await assert.rejects(host.identity(rpc),{code:'LOGIN'});
+ const key=(await host.current(rpc,{provider:true})).identity;
+ assert.equal((await host.collect(rpc,'list',key)).items.length,1);
+ type=null;
+ await assert.rejects(host.identity(rpc,key),{code:'PROVIDER'});
+ provider='demo';
+ await assert.rejects(host.collect(rpc,'list',key),{code:'MISMATCH'});
+ const local=(await host.current(rpc,{provider:true})).identity;
+ assert.ok(!local.includes('127.0.0.1'));
+ assert.equal((await host.collect(rpc,'list',local)).items.length,1);
+ url+='b';
+ await assert.rejects(host.collect(rpc,'list',local),{code:'MISMATCH'});
+ active=true;
+ await assert.rejects(host.current(rpc,{provider:true}),{code:'PROVIDER'});
+ assert.equal(await host.identity(rpc),identity);
+});
 test('账号、工作区、设备组密钥三者均须相符，过期的通知无效',()=>{
  const v=beacon(key,aId);assert.equal(verify(key,v),aId);
  for(const k of [secret(seed,'["other","team"]'),secret(seed,'["demo","other"]'),secret(randomBytes(32),identity)])assert.equal(verify(k,v),undefined);

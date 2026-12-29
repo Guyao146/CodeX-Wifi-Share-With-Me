@@ -17,11 +17,11 @@ async function setup(t,ttl=10000){
   const port=probe.address().port;
   await new Promise(resolve=>probe.close(resolve));
   const key=randomBytes(32),state={a:'same',b:'same',reads:0};
-  const a=pairing({verify:async()=>state.a,readKey:()=>{state.reads++;return key;},port,ttl,name:'A'});
-  const b=pairing({verify:async()=>state.b,saveKey:k=>{state.saved=k;},port,ttl,name:'B'});
+  const a=pairing({verify:async()=>state.a,readKey:cross=>{state.readCross=cross;state.reads++;return key;},port,ttl,name:'A'});
+  const b=pairing({verify:async()=>state.b,saveKey:(k,cross)=>{state.saveCross=cross;state.saved=k;},port,ttl,name:'B'});
   t.after(()=>{a.close();b.close();});
-  async function connect(){
-    await a.begin('offer',nets);await b.begin('join',nets);
+  async function connect(cross=false){
+    await a.begin('offer',nets,cross);await b.begin('join',nets,cross);
     const ad=a.invitation();
     assert.ok(ad&&!ad.includes('same')&&!ad.includes(key.toString('hex')));
     b.receive(ad,'10.0.0.1');assert.equal(b.status().stage,'looking');
@@ -72,6 +72,54 @@ test('待配对设备仅侦听发现通告，不开放会话端口，接收真�
   await until(()=>a.status().stage==='verify');
   assert.equal(guest.peers.size,0);
   assert.equal(b.status().code,a.status().code);
+});
+test('不同账号只在两端选择跨账号组后配对，并独立复核每一端',async t=>{
+  const {a,b,state,key,connect}=await setup(t);
+  state.b='provider:custom:test';
+  await a.begin('offer',nets,true);await b.begin('join',nets);
+  b.receive(a.invitation(),ip);assert.equal(b.status().stage,'looking');
+  a.close();b.close();
+  await connect(true);
+  assert.equal(a.status().cross,true);assert.equal(a.status().code,b.status().code);
+  await assert.rejects(a.act('approve',a.status().id));
+  await b.act('request',b.status().id);
+  await until(()=>a.status().stage==='requested');
+  assert.equal(state.reads,0);
+  await a.act('approve',a.status().id);
+  await until(()=>a.status().stage==='done');
+  assert.ok(state.readCross&&state.saveCross);
+  assert.deepEqual(state.saved,key);
+  a.reset();b.reset();
+  await connect(true);
+  await b.act('request',b.status().id);
+  await until(()=>a.status().stage==='requested');
+  state.a='changed';
+  await assert.rejects(a.act('approve',a.status().id));
+  assert.equal(state.reads,1);
+});
+test('同账号组和跨账号组同时在线，第三台跨账号成员互通，不能访问未加入的设备',async t=>{
+  const normal=randomBytes(32),cross=randomBytes(32);
+  const opts={nets,manual:true,port:0,handler:async(_action,_args,peer)=>({cross:peer.startsWith('cross:')})};
+  const shared=mesh({...opts,key:normal}),old=mesh({...opts,key:normal});
+  const other=mesh({...opts,key:randomBytes(32),crossKey:cross});
+  const provider=mesh({...opts,key:randomBytes(32),crossKey:cross,pendingPair:true});
+  const nodes=[shared,old,other,provider];t.after(()=>nodes.forEach(n=>n.close()));
+  for(const n of nodes)await n.start();
+  async function dial(a,b,x){
+    a.dial(ip,b.self,b.servers[0].address().port,x);
+    await until(()=>a.peers.has(b.self)&&b.peers.has(a.self));
+    assert.deepEqual(await a.peers.get(b.self).request('list'),{cross:x});
+  }
+  await dial(old,shared,false);
+  assert.ok(shared.addCross(cross));
+  await dial(provider,shared,true);
+  await dial(other,shared,true);
+  await dial(provider,other,true);
+  assert.equal(shared.peers.size,3);
+  provider.dial(ip,old.self,old.servers[0].address().port,true);
+  await wait(180);
+  assert.equal(old.peers.size,1);assert.equal(provider.peers.size,2);
+  assert.equal(shared.peers.get(old.self).cross,false);
 });
 test('不同账号或工作区不能入组',async t=>{
   const {a,b,state,connect}=await setup(t);

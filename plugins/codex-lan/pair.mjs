@@ -4,7 +4,7 @@ import {constants,createHmac,createPublicKey,diffieHellman,generateKeyPairSync,h
 
 // A separate, short-lived listener. No session RPCs are ever dispatched here.
 // Discovery and names are untrusted. Only the humans can authenticate the channel.
-const prefix='codex-lan-pair-v1 ';
+const prefix='codex-lan-pair-v1 ',crossPrefix='codex-lan-pair-x1 ';
 const options={minVersion:'TLSv1.3',maxVersion:'TLSv1.3',ciphers:'TLS_AES_128_GCM_SHA256',secureOptions:constants.SSL_OP_NO_TICKET};
 const encode=key=>key.export({format:'der',type:'spki'}).toString('base64url');
 function derive(privateKey,raw,hostKey,guestKey){
@@ -18,21 +18,22 @@ function derive(privateKey,raw,hostKey,guestKey){
 const clean=s=>typeof s==='string'?s.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,55):'';
 const fail=()=>{throw Object.assign(Error('PAIR'),{code:'PAIR'});};
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
-export function pairing({verify,readKey,saveKey,port=46885,ttl=120000,name=hostname()}){
+export function pairing({verify,readKey,saveKey,settled,port=46885,ttl=120000,name=hostname()}){
   let current,last={stage:'idle'};
   const active=p=>!!p&&current===p&&Date.now()<p.until;
   function finish(p,stage='failed'){
     if(!p||current!==p)return;
-    current=null;last={stage};
+    current=null;last={stage,...(p.cross?{cross:true}:{})};
     clearTimeout(p.timer);
     for(const server of p.servers)server.close();
     for(const socket of p.sockets)socket.destroy();
     p.privateKey=null;
+    settled?.();
   }
   function status(){
     if(!current)return last;
     const {id,role,stage,until,code,peer}=current;
-    return {id,role,stage,until,code,peer};
+    return {id,role,stage,until,code,peer,cross:current.cross};
   }
   function secure(p,s){
     if(!active(p)||p.socket!==s||!p.nets.some(n=>n.has(s.remoteAddress))||
@@ -42,7 +43,7 @@ export function pairing({verify,readKey,saveKey,port=46885,ttl=120000,name=hostn
     s.on('close',()=>finish(p));
     const host=p.role==='offer';
     const binding=s.exportKeyingMaterial(32,'EXPORTER-Codex-LAN-pair-v1',Buffer.alloc(0));
-    const tag=role=>createHmac('sha256',binding).update(role+'\0'+p.account).digest();
+    const tag=role=>createHmac('sha256',binding).update(role+'\0'+(p.cross?'codex-lan-cross-v1':p.account)).digest();
     const send=obj=>s.write(JSON.stringify(obj)+'\n');
     const match=(role,v)=>hex(v)&&timingSafeEqual(tag(role),Buffer.from(v,'hex'));
     const show=peer=>{
@@ -72,7 +73,7 @@ export function pairing({verify,readKey,saveKey,port=46885,ttl=120000,name=hostn
         // Re-read the active account after the user compared this particular code.
         void verify().then(account=>{
           if(!active(p)||account!==p.account||s.destroyed)fail();
-          saveKey(Buffer.from(v.key,'hex'));
+          saveKey(Buffer.from(v.key,'hex'),p.cross);
           p.sockets.delete(s);s.end('{"saved":true}\n');
           finish(p,'done');
         }).catch(()=>finish(p));
@@ -92,21 +93,21 @@ export function pairing({verify,readKey,saveKey,port=46885,ttl=120000,name=hostn
     });
     if(!host)send({proof:tag('join').toString('hex')});
   }
-  async function begin(role,nets){
+  async function begin(role,nets,cross=false){
     if(current||!nets.length||!['offer','join'].includes(role))fail();
     const account=await verify();
     if(current||!account)fail();
     const {privateKey,publicKey}=generateKeyPairSync('x25519');
-    const p=current={role,nets,account,privateKey,pub:encode(publicKey),id:randomBytes(16).toString('hex'),
+    const p=current={role,nets,account,cross,prefix:cross?crossPrefix:prefix,privateKey,pub:encode(publicKey),id:randomBytes(16).toString('hex'),
       stage:role==='offer'?'opening':'looking',until:Date.now()+ttl,servers:[],sockets:new Set()};
     p.timer=setTimeout(()=>finish(p,'expired'),ttl);
     if(role==='join')return;
     for(const net of nets){
       if(!active(p))return;
       const server=tls.createServer({...options,handshakeTimeout:5000,pskCallback:(s,id)=>{
-        if(!active(p)||p.stage!=='waiting'||!net.has(s.remoteAddress)||!id.startsWith(prefix))return null;
+        if(!active(p)||p.stage!=='waiting'||!net.has(s.remoteAddress)||!id.startsWith(p.prefix))return null;
         try{
-          const guest=id.slice(prefix.length);
+          const guest=id.slice(p.prefix.length);
           const psk=derive(privateKey,guest,p.pub,guest);
           p.stage='connecting';p.socket=s;
           p.sockets.add(s);s.on('close',()=>finish(p));
@@ -131,13 +132,13 @@ export function pairing({verify,readKey,saveKey,port=46885,ttl=120000,name=hostn
   }
   function receive(value,ip){
     const p=current;
-    if(!active(p)||p.stage!=='looking'||!value.startsWith(prefix)||!p.nets.some(n=>n.has(ip)))return;
-    const hostKey=value.slice(prefix.length);
+    if(!active(p)||p.stage!=='looking'||!value.startsWith(p.prefix)||!p.nets.some(n=>n.has(ip)))return;
+    const hostKey=value.slice(p.prefix.length);
     let psk;
     try{psk=derive(p.privateKey,hostKey,hostKey,p.pub);}catch{return;}
     p.stage='connecting';
     try{
-      const s=p.socket=tls.connect({...options,host:ip,port,pskCallback:()=>({identity:prefix+p.pub,psk}),
+      const s=p.socket=tls.connect({...options,host:ip,port,pskCallback:()=>({identity:p.prefix+p.pub,psk}),
         checkServerIdentity:()=>undefined},()=>secure(p,s));
       p.sockets.add(s);
       s.setTimeout(5000,()=>s.destroy());
@@ -155,12 +156,13 @@ export function pairing({verify,readKey,saveKey,port=46885,ttl=120000,name=hostn
       p.stage='checking';
       try{
         if(await verify()!==p.account||!active(p)||p.socket.destroyed)fail();
-        const key=readKey();
+        const key=readKey(p.cross);
         if(!Buffer.isBuffer(key)||key.length!==32)fail();
         p.stage='sent';p.socket.write(JSON.stringify({key:key.toString('hex')})+'\n');
       }catch{finish(p);fail();}
     }else fail();
   }
-  return {begin,status,act,receive,close:()=>finish(current),
-    invitation:()=>active(current)&&current.stage==='waiting'?prefix+current.pub:undefined};
+  function reset(){if(current)fail();last={stage:'idle'};}
+  return {begin,status,act,receive,reset,close:()=>finish(current),
+    invitation:()=>active(current)&&current.stage==='waiting'?current.prefix+current.pub:undefined};
 }

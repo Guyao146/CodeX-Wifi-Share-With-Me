@@ -25,7 +25,8 @@ export const errors={
   KEYPATH:'请将设备组文件保存在仓库外的私人目录中。',
   OIDC:'OpenAI 登录未通过或已过期，请核对注册的客户端和本机账号，重新登录。',
   DEPS:'使用可选 OpenAI 登录前，请在源码目录执行 npm ci --ignore-scripts。',
-  LOGIN:'请先在本机 Codex 登录 ChatGPT 账号并选择工作区。',
+  LOGIN:'请先登录 ChatGPT 并选择工作区。仅使用 API Key 或自定义接口的新设备请用 --provider 安装。',
+  PROVIDER:'服务商模式需要已配置的 API Key 或本地自定义接口，且没有活动 ChatGPT 登录。请核对安装方式和服务商。',
   CLI:'无法启动 Codex CLI，请在终端运行 codex --version 检查。',
   VERSION:'当前 Codex 版本缺少所需接口，请升级 Codex CLI 或桌面版。',
   ROLLOUT:'原电脑暂时找不到这条会话的保存记录，请在原电脑打开会话后刷新。',
@@ -240,7 +241,7 @@ export function conversations(account,driver=host,options={}) {
       :(fn,notify)=>withExisting(driver,id,account,fn,notify,requireShared==='yes');
     run(async (rpc,shared=false)=>{
       job.shared=shared;
-      if(await driver.identity(rpc)!==account)problem('MISMATCH');
+      if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
       if(model){
         const found=(await models(rpc)).find(x=>x.id===model);
         if(!found||effort&&!found.efforts.includes(effort))problem('MODEL');
@@ -249,13 +250,13 @@ export function conversations(account,driver=host,options={}) {
       let session;
       if(create){
         const ref=baseId?await driver.collect(rpc,'workspace',account,baseId):null;
-        if(await driver.identity(rpc)!==account)problem('MISMATCH');
+        if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
         const cwd=ref?.cwd||driver.newDirectory();
         if(branch){
           if(ref?.id!==baseId||ref.status?.type==='active'||jobs.get(baseId)?.running)problem('BUSY');
           const prior=await history(rpc,baseId);
           if(prior.running||prior.unfinished)problem('BUSY');
-          if(await driver.identity(rpc)!==account)problem('MISMATCH');
+          if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
           session=await rpc('thread/fork',{...policy,threadId:baseId,cwd,ephemeral:false,excludeTurns:true,
             deferGoalContinuation:true,...(model?{model}:{})});
           if(session.thread?.forkedFromId!==baseId||session.cwd!==cwd)problem('FORK');
@@ -277,14 +278,16 @@ export function conversations(account,driver=host,options={}) {
         session=await rpc('thread/resume',shared?{threadId:id,excludeTurns:true}:{threadId:id,cwd:selected.cwd,excludeTurns:true,...policy});
         if(session.thread?.id!==selected.id||session.thread?.status?.type==='active')problem('BUSY');
       }
-      if(await driver.identity(rpc)!==account)problem('MISMATCH');
+      if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
+      const provider=host.providerId(account);
+      if(provider&&(session.modelProvider!==provider||session.thread?.modelProvider!==provider))problem('PROVIDER');
       if((session.sandbox?.type!=='workspaceWrite'&&!(shared&&session.sandbox?.type==='readOnly'))||session.approvalPolicy!=='on-request')problem('APPROVAL');
       if(queued?.cancelled)problem('GONE');
       const input=text.trim()?[{type:'text',text:text.trim(),text_elements:[]}]:[];
       const saved=attachments.length?await storeFiles(id,attachments,driver.attachmentHome):null;
       if(saved){
         input.push(...saved.inputs);attachments.length=0;
-        try{if(await driver.identity(rpc)!==account)problem('MISMATCH');}catch(e){await saved.discard();throw e;}
+        try{if(await driver.identity(rpc,account)!==account)problem('MISMATCH');}catch(e){await saved.discard();throw e;}
       }
       let result;
       try{
@@ -308,7 +311,7 @@ export function conversations(account,driver=host,options={}) {
       job.cwd=session.cwd;
       for(const event of earlyEvents.splice(0))note(event);
       job.cancel=async()=>{
-        if(await driver.identity(rpc)!==account)problem('MISMATCH');
+        if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
         await rpc('turn/interrupt',{threadId:id,turnId:job.turnId});
         job.step='正在停止';change();
       };
@@ -350,9 +353,14 @@ export function conversations(account,driver=host,options={}) {
         return await sampling;
       }
       if(action==='models')return await driver.withServer(async rpc=>{
-        if(await driver.identity(rpc)!==account)problem('MISMATCH');
+        if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
         const data=await models(rpc);
-        if(await driver.identity(rpc)!==account)problem('MISMATCH');
+        if(host.providerId(account)){
+          // A third-party model may not be present in the built-in catalog.
+          data.forEach(m=>{m.preferred=false;});
+          data.unshift({id:'',name:'宿主机默认模型',efforts:[],defaultEffort:'',preferred:true});
+        }
+        if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
         return {models:data};
       });
       if(action==='fork')return await execute(args,peer,true,true);
@@ -375,7 +383,7 @@ export function conversations(account,driver=host,options={}) {
         return await driver.withServer(async rpc=>{
           await driver.collect(rpc,'view',account,args.id);
           const part=await pictures.get(rpc,peer,args);
-          if(await driver.identity(rpc)!==account)problem('MISMATCH');
+          if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
           return part;
         });
       }
@@ -396,17 +404,17 @@ export function conversations(account,driver=host,options={}) {
             const watching=jobs.get(args.id);
             if(watching?.running){
               await delay(350);
-              if(await driver.identity(rpc)!==account)problem('MISMATCH');
+              if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
               return {changed:true};
             }
             const snap=await history(rpc,args.id,undefined,undefined,{},undefined,'',shared);
             if(snap.revision!==args.revision){
-              if(await driver.identity(rpc)!==account)problem('MISMATCH');
+              if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
               return {changed:true};
             }
             if(Date.now()>=until)break;
             await delay(snap.running||snap.unfinished?900:2700);
-            if(await driver.identity(rpc)!==account)problem('MISMATCH');
+            if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
           }while(Date.now()<until);
           return {changed:false};
         });
@@ -427,7 +435,7 @@ export function conversations(account,driver=host,options={}) {
           const job=jobs.get(args.id);
           const saved=await history(rpc,args.id,args.cursor||undefined,job?.running?job.turnId:undefined,meta,pictures.issue(peer,args.id,meta.cwd),job?.prompt,shared);
           if(!args.cursor){saved.model=meta.model||'';saved.effort=meta.effort||'';}
-          if(await driver.identity(rpc)!==account)problem('MISMATCH');
+          if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
           if(job?.running&&job.turnId&&!args.cursor){
             Object.assign(saved,liveState(args.id,job,peer),{unfinished:false,writerBusy:false});
             if(job.peer===peer)saved.requestId=job.requestId;

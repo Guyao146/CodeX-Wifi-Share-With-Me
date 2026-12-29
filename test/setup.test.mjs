@@ -4,9 +4,31 @@ import {mkdtempSync,readFileSync,writeFileSync,rmSync,existsSync,statSync} from 
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
-import {groupKey,check,savePair} from '../plugins/codex-lan/group.mjs';
+import {groupKey,check,savePair,saveCross} from '../plugins/codex-lan/group.mjs';
 import {plan} from '../scripts/setup.mjs';
 
+test('服务商模式仅在明确选择后启用，升级保留绑定，不覆盖原有组',()=>{
+  assert.equal(plan({provider:true}),'provider');
+  assert.equal(plan({previous:{provider:true,pairPending:true}}),'provider');
+  for(const other of [{previous:{}},{group:true},{first:true},{legacy:true},{external:true},{oidc:true}]){
+    assert.throws(()=>plan({...other,provider:true}));
+  }
+});
+test('建立或退出跨账号组不改变现有组，不能替换已有密钥或接受同一密钥',t=>{
+  const base=mkdtempSync(join(tmpdir(),'lan-cross-'));
+  t.after(()=>rmSync(base,{recursive:true,force:true}));
+  const file=join(base,'config.json'),key=randomBytes(32),cross=randomBytes(32),identity='local';
+  const previous={secret:key.toString('hex'),account:check(key,identity),fromV2:true};
+  writeFileSync(file,JSON.stringify(previous));
+  assert.throws(()=>saveCross(base,previous,key,identity));
+  assert.throws(()=>saveCross(base,previous,cross,'wrong'));
+  const next=saveCross(base,previous,cross,identity);
+  assert.equal(next.cross,cross.toString('hex'));
+  assert.equal(next.secret,previous.secret);
+  assert.throws(()=>saveCross(base,next,randomBytes(32),identity));
+  assert.deepEqual(saveCross(base,next,null,identity),previous);
+  assert.deepEqual(JSON.parse(readFileSync(file,'utf8')),previous);
+});
 test('安装助手不会在新电脑上静默生成不同的设备组',()=>{
   assert.equal(plan({}),'need-group');
   assert.equal(plan({first:true}),'first');
