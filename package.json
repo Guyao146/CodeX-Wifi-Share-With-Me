@@ -1,0 +1,21 @@
+{
+  "name": "codex-lan",
+  "version": "3.5.0",
+  "private": true,
+  "license": "MIT",
+  "repository": "github:Guyao146/CodeX-Wifi-Share-With-Me",
+  "type": "module",
+  "description": "Peer-to-peer remote Codex sessions for trusted devices on a LAN",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node lan.mjs",
+    "doctor": "node lan.mjs doctor",
+    "check:release": "node scripts/check-release.mjs"
+  },
+  "dependencies": {
+    "jose": "6.3.1"
+  }
+}

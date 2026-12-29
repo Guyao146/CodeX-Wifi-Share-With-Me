@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>局域网会话</title>
+<style>/* theme */</style>
+<body>
+<svg style="display:none" aria-hidden="true"><defs>
+<symbol id="pc" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8 21h8m-4-4v4"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M12 20V4M5 11l7-7 7 7"/></symbol>
+<symbol id="toggle" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="3"/><path d="M9 4v16"/></symbol>
+<symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M4 16c-1 0-2-1-2-2V5a3 3 0 0 1 3-3h9c1 0 2 1 2 2"/></symbol>
+<symbol id="search" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.7"/><path d="m15 15 6 6"/></symbol>
+<symbol id="reload" viewBox="0 0 24 24"><path d="M20 4v6h-6M4 20v-6h6M4 9a8 8 0 0 1 14-3l2 4M4 14l2 4a8 8 0 0 0 14-3"/></symbol>
+<symbol id="chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+<symbol id="chat" viewBox="0 0 24 24"><path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-6 3V6a2 2 0 0 1 2-2Z"/><path d="M8 9h8m-8 4h5"/></symbol>
+<symbol id="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+<symbol id="edit" viewBox="0 0 24 24"><path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M19 3l2 2a1 1 0 0 1 0 1.5L12 15l-4 1 1-4 8.5-9A1 1 0 0 1 19 3Z"/></symbol>
+<symbol id="pop" viewBox="0 0 24 24"><path d="M14 3h7v7M21 3 11 13M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></symbol>
+<symbol id="network" viewBox="0 0 24 24"><rect x="2" y="3" width="15" height="11" rx="2.5"/><rect x="7" y="10" width="15" height="11" rx="2.5"/></symbol>
+<symbol id="bell" viewBox="0 0 24 24"><path d="M6 9a6 6 0 0 1 12 0c0 5 2.5 5.6 2.5 7.5h-17C3.5 14.6 6 14 6 9ZM10 20a2.5 2.5 0 0 0 4 0"/></symbol>
+<symbol id="muted" viewBox="0 0 24 24"><path d="M3 3l18 18M6 9c0 5-2.5 5.6-2.5 7.5H16M9 4a6 6 0 0 1 9 5q0 3 .8 4.5M10 20a2.5 2.5 0 0 0 4 0"/></symbol>
+</defs></svg>
+<div id="app">
+<aside>
+<header><svg class="logo"><use href="#network"/></svg><h1>局域网会话</h1>
+<button id="bellButton" title="系统通知" aria-label="系统通知" aria-expanded="false" aria-controls="noticePanel"><svg><use href="#bell"/></svg></button>
+<button id="refresh" title="刷新会话" aria-label="刷新会话"><svg><use href="#reload"/></svg></button></header>
+<section id="noticePanel" aria-label="系统通知设置" hidden>
+<label for="noticeMode">本机系统通知</label>
+<select id="noticeMode" disabled>
+<option value="all">完成及需要处理时</option>
+<option value="attention">仅需要处理时</option>
+<option value="off">关闭通知</option>
+</select>
+<p>通知只显示设备名和短编号。输入编号即可搜索会话。</p>
+<button type="button" id="noticeTest" disabled>发送测试通知</button>
+<div id="noticeInfo" role="status"></div>
+<div id="recentEvents" hidden></div>
+<div id="legend" aria-label="会话状态图例"></div>
+</section>
+<button id="new" disabled><svg><use href="#edit"/></svg>新建会话</button>
+<button id="onThis" hidden aria-pressed="false"><svg><use href="#pc"/></svg>本机实况<span id="hostCount"></span></button>
+<label class="search"><svg><use href="#search"/></svg><input id="q" placeholder="搜索会话或编号" type="search" aria-label="按设备、标题或短编号搜索"><kbd id="shortcut">Ctrl K</kbd></label>
+<div id="filters" role="group" aria-label="按状态筛选会话">
+<button data-filter="all" aria-pressed="true">全部</button>
+<button data-filter="running" aria-pressed="false">运行中 <span id="runningCount">0</span></button>
+<button data-filter="issues" aria-pressed="false">需处理 <span id="issueCount">0</span></button>
+</div>
+<div id="warning" role="alert"></div>
+<nav id="list" aria-label="其他设备的会话"><div class="empty">正在检查本机账号…</div></nav>
+<footer><i class="dot"></i><span id="stamp">正在发现设备</span><span id="count"></span></footer>
+</aside>
+<main>
+<div class="top"><button id="collapse" aria-label="展开或折叠侧栏" title="展开或折叠侧栏"><svg><use href="#toggle"/></svg></button>
+<strong id="heading">远程会话</strong><span id="location" hidden></span>
+<button id="popout" hidden title="在浏览器中打开当前会话，只显示一个输入框"><svg><use href="#pop"/></svg>独立窗口</button></div>
+<section id="welcome">
+<svg><use href="#network"/></svg>
+<h2 id="summary">正在寻找其他电脑</h2><p id="help">保持两端在线，并确认登录了同一个 Codex 账号和工作区。</p>
+<button id="browse">查看会话列表</button>
+</section>
+<section id="thread" hidden>
+<div id="dropZone" hidden><strong>松开以添加附件</strong><span id="dropHost"></span></div>
+<div id="setup" hidden>
+<label>宿主机<select id="hostDevice" aria-label="宿主机"></select></label>
+<label>工作目录<select id="workspace" aria-label="工作目录"></select></label>
+</div>
+<div id="scroll"><div class="measure">
+<div id="intro" hidden><h2>开始新的会话</h2><p id="newInfo"></p></div>
+<button id="older" hidden>加载更早的消息</button>
+<div id="earlier"></div><div id="messages"></div><div id="activity"></div><div id="liveImages" hidden></div><div id="live" class="msg" hidden></div>
+<div id="feedback" aria-live="polite"></div>
+</div></div>
+<div id="dock"><button id="down" hidden aria-label="滚动至最新消息"><svg><use href="#arrow"/></svg></button>
+<div id="monitor" hidden><i class="dot"></i><span id="monitorText">本机实况</span></div>
+<div id="writerNotice" role="status" hidden><span id="lockReason">原电脑的桌面应用保留了会话写入权。草稿尚未发送。</span><div id="lockHelp">释放写入权后，发送按钮会自动恢复，草稿不会自动发送。</div><div id="branchOption" hidden>也可在原目录另开分支，沿用已保存的历史。后续消息只写入分支。<button id="branchSend" type="button" disabled>创建分支并发送</button></div></div>
+<div id="queuePanel" hidden><div id="queueHead"><strong id="pendingTitle" aria-live="polite"></strong><span>保存在宿主机，关闭面板后继续</span></div><div id="pending"></div></div>
+<form id="compose">
+<input type="file" id="fileInput" multiple hidden>
+<div id="attachments" hidden></div>
+<div id="transfer" role="status" hidden><span id="transferText"></span><progress id="progress" max="100"></progress><button type="button" id="cancelTransfer">取消上传</button></div>
+<textarea placeholder="发送消息" id="prompt" aria-label="发送消息" maxlength="8000" rows="1"></textarea>
+<div class="row">
+<button type="button" id="attach" aria-label="添加附件" title="添加附件 · 可拖放或粘贴 · 单个 25 MiB，合计 50 MiB" hidden><svg viewBox="0 0 24 24"><path d="M12 4v16M4 12h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+<label class="picker"><select id="model" aria-label="模型" title="模型"></select><svg><use href="#chevron"/></svg></label>
+<label class="picker"><select id="effort" aria-label="思考强度" title="思考强度"></select><svg><use href="#chevron"/></svg></label>
+<span id="target"></span>
+<button type="button" id="reply" hidden title="按 / 展开输入框">回复</button>
+<button id="send" title="发送 (Enter)" aria-label="发送" disabled><svg><use href="#arrow"/></svg></button>
+<button id="queueSend" type="button" title="在原会话按顺序发送 (Enter)" hidden>排队发送</button>
+<button id="interrupt" type="button" title="停止本轮生成" aria-label="停止生成" hidden><svg><use href="#stop"/></svg></button></div>
+</form>
+<div id="hint">Enter 发送 · Shift + Enter 换行</div>
+</div>
+</section>
+</main>
+</div>
+<dialog id="viewer"><button id="closeImage" aria-label="关闭大图">×</button><div id="pictureFrame"></div></dialog>
+<script>/* transport */</script><script>/* ui */</script>
+</body></html>
