@@ -117,7 +117,7 @@ async function withServer(fn, onEvent=()=>{}) {
     });
   }
   try {
-    const info=await rpc('initialize',{clientInfo:{name:'codex_lan',version:'3.5.0'},capabilities:{experimentalApi:true}});
+    const info=await rpc('initialize',{clientInfo:{name:'codex_lan',version:'3.6.0'},capabilities:{experimentalApi:true}});
     write({method:'initialized'});
     const match=/\/(\d+)\.(\d+)/.exec(info?.userAgent||'');
     // Older releases can silently ignore currentAccountOnly. Restrict this helper

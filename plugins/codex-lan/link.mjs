@@ -38,7 +38,7 @@ export function localNets(){
   return out;
 }
 const failure=code=>Object.assign(new Error(code),{code});
-export function mesh({key,handler,nets=localNets(),port=TCP,discoveryPort=UDP,name=hostname(),system=process.platform,manual=false}){
+export function mesh({key,handler,pair,pendingPair=false,nets=localNets(),port=TCP,discoveryPort=UDP,name=hostname(),system=process.platform,manual=false}){
   const self=uid(),peers=new Map(),dialing=new Map(),sockets=new Set(),servers=[],senders=[];
   let disposed=false,udp,tick,problem='',count=0;
   const visible=ip=>nets.some(net=>net.has(ip));
@@ -105,7 +105,7 @@ export function mesh({key,handler,nets=localNets(),port=TCP,discoveryPort=UDP,na
     send({hello:self,name,system,features:31,signals:true,fork:true,pictures:true,files:true,queue:true});
   }
   function dial(ip,id,targetPort=port){
-    if(disposed||!visible(ip)||id===self||peers.has(id)||dialing.has(ip)||dialing.size>10)return;
+    if(disposed||pendingPair||!visible(ip)||id===self||peers.has(id)||dialing.has(ip)||dialing.size>10)return;
     const s=tls.connect({...tlsOpts,host:ip,port:targetPort,pskCallback:()=>({identity:marker,psk:key}),checkServerIdentity:()=>undefined},
       ()=>{dialing.delete(ip);accept(s,true,id);});
     dialing.set(ip,s);
@@ -114,20 +114,23 @@ export function mesh({key,handler,nets=localNets(),port=TCP,discoveryPort=UDP,na
   }
   async function start(){
     if(!nets.length)throw failure('NETWORK');
-    for(const net of nets){
+    if(!pendingPair)for(const net of nets){
       const server=tls.createServer({...tlsOpts,handshakeTimeout:4000,pskCallback:(socket,identity)=>identity===marker&&visible(socket.remoteAddress)?key:null},s=>accept(s,false));
       server.maxConnections=24;
       server.on('tlsClientError',(_err,s)=>s.destroy());
       const listening=await new Promise(ok=>{server.on('error',()=>ok(false));server.listen(port,net.address,()=>ok(true));});
       if(listening)servers.push(server);
     }
-    if(!servers.length)throw failure('PORT');
+    if(!pendingPair&&!servers.length)throw failure('PORT');
     if(manual)return;
     udp=createSocket({type:'udp4',reuseAddr:true});
     udp.on('error',()=>{problem='UDP';});
     udp.on('message',(buf,src)=>{
       if(disposed||buf.length>180||!visible(src.address))return;
-      const id=verify(key,buf.toString('ascii'));
+      const data=buf.toString('ascii');
+      if(data.startsWith('codex-lan-pair-v1 ')){pair?.receive(data,src.address);return;}
+      if(pendingPair)return;
+      const id=verify(key,data);
       if(!id||id===self||peers.has(id))return;
       count++;
       if(!dialing.has(src.address)){
@@ -152,7 +155,11 @@ export function mesh({key,handler,nets=localNets(),port=TCP,discoveryPort=UDP,na
   }
   function announce(){
     if(disposed||!udp)return;
-    const data=beacon(key,self);
+    if(!pendingPair)broadcast(beacon(key,self));
+    const offer=pair?.invitation();
+    if(offer)broadcast(offer);
+  }
+  function broadcast(data){
     for(const net of nets)if(net.address!==net.broadcast&&privateIP(net.broadcast))udp.send(data,discoveryPort,net.broadcast,()=>{});
     for(const s of senders)s.send(data,discoveryPort,group,()=>{});
   }

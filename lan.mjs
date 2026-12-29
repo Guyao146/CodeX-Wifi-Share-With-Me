@@ -26,17 +26,17 @@ async function prepare(){
   const verified=client?await signIn(client,email,launch,Number(process.env.CODEX_LAN_OIDC_PORT||0)):undefined;
   if(await host.withServer(host.identity)!==identity)host.problem('MISMATCH');
   mkdirSync(base,{recursive:true,mode:0o700});
-  const {key,created}=groupKey({base,source:here,identity,fromV2,group,verified});
+  const {key,created,pairPending,paired}=groupKey({base,source:here,identity,fromV2,group,verified,previous,joining:process.argv.includes('--join')});
   if(created)console.log('已生成个人设备组文件。请保管好',join(base,'devices.key'),'，不要放入公开仓库。');
   const account=createHmac('sha256',key).update('check:'+identity).digest('hex');
   const [bin,...prefix]=host.codexBin();
-  const config={bin:prefix.length||process.platform==='win32'?'':bin,account,secret:key.toString('hex'),token:randomBytes(32).toString('hex'),until:verified?.until??null,fromV2,external:!!group};
+  const config={bin:prefix.length||process.platform==='win32'?'':bin,account,secret:key.toString('hex'),token:randomBytes(32).toString('hex'),until:verified?.until??null,fromV2,external:!!group,pairPending,paired};
   mkdirSync(base,{recursive:true,mode:0o700});
   if(process.platform!=='win32')chmodSync(base,0o700);
   if(existsSync(join(base,'config.json'))){
     let status;
     try{status=await local('status',{},1800);}catch{}
-    if(status?.pending||status?.hosted?.some(j=>j.running))throw Error('还有任务运行或排队中，请处理完毕再升级。');
+    if(status?.pairing?.id||status?.pending||status?.hosted?.some(j=>j.running))throw Error('正在配对或还有任务运行或排队中，请处理完毕再升级。');
     try{await local('stop',{},1200);await delay(500);}catch{}
   }
   if(dir!==here){
@@ -68,7 +68,7 @@ async function prepare(){
     }
     throw e;
   }
-  console.log('已安装局域网会话 3.5.0。',verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():'使用本机 Codex 登录与独立设备组密钥。');
+  console.log('已安装局域网会话 3.6.0。',verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「加入设备组」并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
 }
 async function doctor(){
   console.log('系统',process.platform,'· Node.js',process.version);
@@ -78,12 +78,13 @@ async function doctor(){
   console.log(await sharedAvailable(account)?'可连接同账号共享进程。具体会话以面板标记为准。':'未检测到同账号共享进程。原生窗口可能只显示占用标记。');
   const state=await local('status');
   console.log('服务版本',state.version,'· 本机网卡',state.networkCount,'· 在线设备',state.devices.length,'· 匹配的发现通知',state.seen);
+  if(state.pairing?.pending)console.log('等待配对。打开局域网会话，点击「加入设备组」。');
   if(state.notices)console.log('系统通知',({all:'已开启',attention:'仅需处理',off:'关闭'})[state.notices.mode],state.notices.error||'');
   if(state.status)console.log(state.status);
   await host.withServer(async rpc=>{
     const {data}=await rpc('mcpServerStatus/list',{serverName:'codex-lan'});
     const p=data?.find(s=>s.name==='codex-lan');
-    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.resources?.some(r=>r.uri.endsWith('/auto-v35.html')))host.problem('VERSION');
+    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.resources?.some(r=>r.uri.endsWith('/auto-v36.html')))host.problem('VERSION');
     console.log('Codex 已加载新版侧栏入口和面板。');
   });
 }

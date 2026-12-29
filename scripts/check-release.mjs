@@ -6,10 +6,10 @@ import assert from 'node:assert/strict';
 const root=fileURLToPath(new URL('../',import.meta.url));
 const allowed=new Set([
   '.agents/plugins/marketplace.json','.gitattributes','.gitignore','README.md','SECURITY.md','AGENTS.md','LICENSE',
-  'Check.cmd','Install.cmd','Start.cmd','Stop.cmd','Upgrade-v2.cmd',
-  'lan.mjs','package-lock.json','package.json','scripts/check-release.mjs','scripts/setup.mjs','test/setup.test.mjs',
+  'Check.cmd','Install.cmd','Join.cmd','Start.cmd','Stop.cmd','Upgrade-v2.cmd',
+  'lan.mjs','package-lock.json','package.json','scripts/check-release.mjs','scripts/setup.mjs','test/setup.test.mjs','test/pair.test.mjs',
   'test/auto.test.mjs','test/flows.test.mjs','test/status.test.mjs','test/live.test.mjs','test/files.test.mjs','test/desktop.test.mjs','test/queue.test.mjs',
-  ...['activity.mjs','client.mjs','conversation.mjs','files.mjs','queue.mjs','shared.mjs','ws.cjs','native.mjs','relay.mjs','windows.mjs','WindowsLauncher.cs','group.mjs','host.cjs','link.mjs','mcp.json','mcp.mjs',
+  ...['activity.mjs','client.mjs','conversation.mjs','files.mjs','queue.mjs','shared.mjs','ws.cjs','native.mjs','relay.mjs','windows.mjs','WindowsLauncher.cs','group.mjs','pair.mjs','host.cjs','link.mjs','mcp.json','mcp.mjs',
     'notify.mjs','signals.mjs','pictures.mjs','panel.html','plugin.json','render.mjs','service.mjs','signin.mjs','theme.css','transport.js','ui.js']
     .map(name=>'plugins/codex-lan/'+name)
 ]);

@@ -88,7 +88,7 @@ export async function connectShared(path,onEvent=()=>{}){
       socket.once('error',e=>{clearTimeout(timer);no(e);});
       socket.once('close',()=>{clearTimeout(timer);no(new Error('offline'));});
     });
-    const info=await rpc('initialize',{clientInfo:{name:'codex_lan',version:'3.5.0'},capabilities:{experimentalApi:true}},3000);
+    const info=await rpc('initialize',{clientInfo:{name:'codex_lan',version:'3.6.0'},capabilities:{experimentalApi:true}},3000);
     const match=/\/(\d+)\.(\d+)/.exec(info?.userAgent||'');
     if(!match||+match[1]===0&&+match[2]<180)problem('VERSION');
     write({method:'initialized'});ready=true;

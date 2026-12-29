@@ -1,4 +1,4 @@
-import {existsSync,mkdirSync,readFileSync,lstatSync,writeFileSync,realpathSync} from 'node:fs';
+import {existsSync,mkdirSync,readFileSync,lstatSync,writeFileSync,realpathSync,renameSync,unlinkSync} from 'node:fs';
 import {dirname,join,relative,isAbsolute,resolve,sep} from 'node:path';
 import {randomBytes,createHmac,timingSafeEqual} from 'node:crypto';
 import {secret} from './link.mjs';
@@ -11,7 +11,28 @@ function folderBelow(dir,root) {
   const path=relative(realpathSync(root),realpathSync(dir));
   return !isAbsolute(path)&&path!=='..'&&!path.startsWith('..'+sep);
 }
-export function groupKey({base,source,identity,fromV2=false,group,verified}){
+export function savePair(base,previous,key,identity){
+  const file=join(base,'config.json');
+  const disk=JSON.parse(readFileSync(file,'utf8'));
+  if(!previous.pairPending||previous.paired||previous.until||previous.fromV2||previous.external||
+    JSON.stringify(disk)!==JSON.stringify(previous)||existsSync(join(base,'devices.key'))||
+    !Buffer.isBuffer(key)||key.length!==32||check(Buffer.from(previous.secret,'hex'),identity)!==previous.account)host.problem('PAIR');
+  const next={...previous,secret:key.toString('hex'),account:check(key,identity),paired:true,pairPending:false};
+  const tmp=join(base,'config-'+randomBytes(12).toString('hex'));
+  writeFileSync(tmp,JSON.stringify(next),{mode:0o600,flag:'wx'});
+  try{renameSync(tmp,file);}catch(e){try{unlinkSync(tmp);}catch{}throw e;}
+  return next;
+}
+export function groupKey({base,source,identity,fromV2=false,group,verified,previous,joining=false}){
+  if(joining||previous?.pairPending||previous?.paired){
+    if(group||verified||fromV2||previous?.until||previous?.external||previous?.fromV2||
+       existsSync(join(base,'devices.key'))||(!previous&&existsSync(join(dirname(base),'v2','config.json'))))host.problem('PAIR');
+    if(!previous)return {key:randomBytes(32),pairPending:true};
+    if(!!previous.pairPending===!!previous.paired||(joining&&!previous.pairPending))host.problem('PAIR');
+    const key=Buffer.from(previous.secret,'hex');
+    if(key.length!==32||check(key,identity)!==previous.account)host.problem('MISMATCH');
+    return {key,pairPending:!!previous.pairPending,paired:!!previous.paired};
+  }
   if(group&&fromV2)host.problem('REQUEST');
   let seed,created=false;
   if(fromV2){

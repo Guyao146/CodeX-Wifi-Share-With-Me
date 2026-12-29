@@ -83,6 +83,7 @@ document.addEventListener('pointerdown',e=>{
   if(!$('noticePanel').contains(e.target)&&!$('bellButton').contains(e.target))panel(false);
 });
 document.addEventListener('keydown',e=>{
+  if($('pairDialog').open)return;
   if(e.key==='Escape'&&!$('noticePanel').hidden){e.preventDefault();e.stopImmediatePropagation();panel(false);$('bellButton').focus();}
 });
 function noticeUI(data,text=''){
@@ -230,11 +231,82 @@ function leave(reason){
   $('heading').textContent='远程会话';$('warning').textContent=reason;
   app.classList.remove('details','closed');
 }
+let pairInfo,pairBusy=false,pairRevision=0;
+const pairDialog=$('pairDialog');
+function pairUI(p){
+  pairInfo=p;
+  const entry=$('pairButton');
+  entry.hidden=!p;
+  if(!p)return;
+  const join=p.pending,active=!!p.id;
+  const title=join?'加入设备组':'添加设备';
+  $('pairLabel').textContent=active?'配对中 · 查看短码':title;
+  entry.classList.toggle('highlight',join||active);
+  $('pairTitle').textContent=p.stage==='done'?'配对成功':title;
+  const descriptions={
+    idle:join?'在已信任的电脑点「添加设备」并开启配对，然后在这里查找。':'在新电脑上登录同一 ChatGPT 账号，选择相同工作区，再打开「加入设备组」。',
+    opening:'正在开启临时配对…',
+    waiting:'请在新电脑上点「加入设备组」→「查找设备」。两台电脑需在同一局域网。',
+    looking:'正在查找已开启配对的电脑，请保持两台设备在线。',
+    connecting:'正在连接…',handshake:'正在核对本机登录与工作区…',identified:'正在核对设备…',
+    verify:join?'请对照已信任电脑的 8 位短码。完全一致后，点击下方按钮申请加入。':'请核对新电脑显示的 8 位短码。完全一致后，在新电脑上申请加入。',
+    requested:join?'请在已信任电脑上核对短码，点击「允许加入」。':'请再次确认两台电脑短码一致。只有在你本人发起配对时才允许加入。',
+    checking:'正在复核本机账号…',sent:'已授权，正在等待新设备确认…',saving:'正在保存配对…',
+    done:'两台设备已配对。稍后会话将出现在侧边栏，以后在同一局域网会自动连接。',
+    port:'临时配对端口不可用，请检查本机 TCP 46885 是否被占用。',
+    expired:'本次配对已超时，请在两台电脑上重新开始。',
+    mismatch:'账号或工作区不一致，请确认两端的 Codex 登录后重试。',
+    failed:'配对中断。请检查两端的账号、工作区与网络，确认设备是否在线后再试。'
+  };
+  $('pairMessage').textContent=p.disabled?'当前使用独立 OpenAI 登录验证，请沿用原有设备组配置。':descriptions[p.stage]||'';
+  $('pairPeer').hidden=!p.peer;
+  $('pairPeer').textContent=p.peer?'对方设备 · '+p.peer:'';
+  $('pairCode').hidden=!p.code;
+  $('pairCode').textContent=p.code||'';
+  $('pairRisk').hidden=p.disabled||p.stage==='done';
+  const mode=!active?(p.stage==='done'||p.disabled?'':join?'join':'offer'):
+    join&&p.stage==='verify'?'request':!join&&p.stage==='requested'?'approve':'';
+  const ok=$('pairConfirm');
+  ok.hidden=!mode;
+  ok.textContent=({join:'查找设备',offer:'开启配对',request:'短码一致，申请加入',approve:'允许加入'})[mode]||'';
+  ok.disabled=pairBusy;
+  ok.onclick=()=>{if(mode)void pairAction(mode,p.id);};
+  $('pairCancel').textContent=active?'取消配对':p.stage==='done'?'完成':'关闭';
+  $('pairCancel').disabled=pairBusy||p.stage==='sent';
+  timeLeft();
+}
+function timeLeft(){
+  const end=pairInfo?.until;
+  $('pairTime').textContent=end?Math.max(0,Math.ceil((end-Date.now())/1000))+' 秒后失效':'';
+}
+async function pairAction(mode,id=''){
+  if(pairBusy)return;
+  pairBusy=true;pairRevision++;
+  $('pairError').textContent='';
+  $('pairCancel').disabled=$('pairConfirm').disabled=true;
+  try{
+    pairInfo=await call('pair',{mode,id});
+    if(mode==='cancel')pairDialog.close();
+  }catch(e){$('pairError').textContent=e.message;}
+  finally{pairBusy=false;pairRevision++;pairUI(pairInfo);void update();}
+}
+$('pairButton').onclick=()=>{
+  $('pairError').textContent='';
+  pairUI(pairInfo);pairDialog.showModal();void update();
+};
+$('pairCancel').onclick=()=>{
+  if(pairInfo?.id)void pairAction('cancel',pairInfo.id);
+  else pairDialog.close();
+};
+pairDialog.oncancel=e=>{e.preventDefault();$('pairCancel').click();};
+
 async function update(force=false){
   if(checking||disposed)return;
   checking=true;$('refresh').disabled=true;
   try{
+    const before=pairRevision;
     const info=await call(force?'scan':'status');
+    if(!pairBusy&&before===pairRevision)pairUI(info.pairing);
     if(!noticeBusy)noticeUI(info.notices);
     const hasHost=Array.isArray(info.hosted);
     hosted=hasHost?info.hosted:[];
@@ -1029,6 +1101,7 @@ query.onkeydown=e=>{
 };
 if(/Mac/i.test(navigator.platform))$('shortcut').textContent='⌘ K';
 document.addEventListener('keydown',e=>{
+  if($('pairDialog').open)return;
   if($('viewer').open)return;
   if(!e.isComposing&&selected&&embedded){
     if(e.key==='Escape'&&selected.editing){e.preventDefault();setEditor(false);return;}
@@ -1037,5 +1110,10 @@ document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();browse();}
 });
 document.addEventListener('visibilitychange',()=>{if(started&&!document.hidden)void update();});
-const auto=setInterval(()=>{if(started&&!document.hidden)void update();},2300);
+let tickCount=0;
+const auto=setInterval(()=>{
+  if(!started||document.hidden)return;
+  if(pairDialog.open)timeLeft();
+  if(++tickCount%3===0||pairDialog.open&&pairInfo?.id)void update();
+},770);
 void init();

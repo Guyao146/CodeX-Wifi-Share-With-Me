@@ -4,7 +4,7 @@ import {start,local,settings,origin} from './client.mjs';
 import {spawn} from 'node:child_process';
 import host from './host.cjs';
 import {message} from './conversation.mjs';
-const uri='ui://codex-lan/auto-v35.html',mimeType='text/html;profile=mcp-app';
+const uri='ui://codex-lan/auto-v36.html',mimeType='text/html;profile=mcp-app';
 const schema=(names=[])=>({type:'object',properties:Object.fromEntries(names.map(n=>[n,{type:'string'}])),required:names.filter(k=>k!=='fileCount'&&k!=='requireShared'),additionalProperties:false});
 const resource={uri,name:'局域网会话',mimeType};
 const tools=[
@@ -17,6 +17,7 @@ const tools=[
     ['discard','丢弃暂存附件','device','requestId'],
     ['image','加载所选会话的图片分片','device','id','key','offset'],
     ['window','打开本机独立窗口','device','id'],
+    ['pair','在本机面板核对并配对设备','mode','id'],
     ['notifications','配置或测试本机系统通知','mode'],
     ['fork','在原电脑从已有会话新建分支并发送','device','baseId','text','requestId','model','effort','fileCount'],
     ['create','在原电脑新建会话并发送','device','baseId','text','requestId','model','effort','fileCount'],
@@ -25,7 +26,7 @@ const tools=[
     ['enqueue','将下一条消息放入宿主机队列','device','id','text','requestId','model','effort','fileCount','requireShared'],
     ['send','用户在原会话发消息','device','id','text','requestId','model','effort','fileCount','requireShared'],['watch','读取本轮输出','device','id','requestId','rev'],['interrupt','停止本轮生成','device','id','requestId']].map(([action,label,...args])=>({
     name:'lan_'+action,title:label,description:label,inputSchema:schema(args),
-    annotations:{readOnlyHint:!['create','fork','send','interrupt','enqueue','unqueue','window','notifications','upload','discard'].includes(action),destructiveHint:['create','fork','send','interrupt','enqueue','unqueue'].includes(action),openWorldHint:true},
+    annotations:{readOnlyHint:!['create','fork','send','interrupt','enqueue','unqueue','window','pair','notifications','upload','discard'].includes(action),destructiveHint:['create','fork','send','interrupt','enqueue','unqueue','pair'].includes(action),openWorldHint:true},
     _meta:{ui:{visibility:['app']},'openai/visibility':'private','openai/widgetAccessible':true}
   }))
 ];
@@ -50,7 +51,7 @@ async function receive({method,id,params:p}){
   const fail=(code,message)=>send({id,error:{code,message}});
   switch(method){
     case 'initialize':return reply({protocolVersion:['2025-11-25','2025-06-18','2025-03-26','2024-11-05'].includes(p?.protocolVersion)?p.protocolVersion:'2025-11-25',
-        capabilities:{tools:{},resources:{}},serverInfo:{name:'codex-lan',version:'3.5.0'}});
+        capabilities:{tools:{},resources:{}},serverInfo:{name:'codex-lan',version:'3.6.0'}});
     case 'ping':return reply({});
     case 'resources/list':return reply({resources:[resource]});
     case 'resources/templates/list':return reply({resourceTemplates:[]});
@@ -61,7 +62,7 @@ async function receive({method,id,params:p}){
     case 'tools/call':{
       if(!tools.some(t=>t.name===p?.name))return fail(-32602,'Unknown tool');
       if(p.name==='lan_sessions'){
-        reply({content:[{type:'text',text:'请在局域网会话面板选择设备。若界面无响应，也可运行 node lan.mjs。'}],structuredContent:{version:'3.5.0'}});
+        reply({content:[{type:'text',text:'请在局域网会话面板选择设备。若界面无响应，也可运行 node lan.mjs。'}],structuredContent:{version:'3.6.0'}});
         start().catch(()=>{});return;
       }
       try{

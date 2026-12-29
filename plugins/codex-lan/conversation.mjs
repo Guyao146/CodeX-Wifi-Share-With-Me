@@ -9,6 +9,7 @@ import {entry,timeline,track} from './activity.mjs';
 import {signalReader,classify,jobSignal,signal} from './signals.mjs';
 const {problem,uuid}=host;
 export const errors={
+  PAIR:'配对已失效或与现有设备组冲突，请核对设备组设置后重试。',
   QUEUE_VERSION:'请先将两端的局域网会话升级到 3.5。',
   QUEUE_FULL:'队列已满。每条会话最多等候 12 条，所有队列附件合计最多 96 MiB。',
   QUEUE_STARTED:'该消息已经开始发送，请查看会话进度。',

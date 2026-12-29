@@ -74,6 +74,20 @@ aside{position:relative}
 .lamp[data-state=stopped]{box-shadow:inset 0 0 0 1.4px var(--gold)}
 .lamp[data-state=stopped]:before{content:"";width:4px;height:4px;background:var(--gold)}
 #count{margin-left:auto}
+#pairButton{flex:none;justify-content:start;gap:9px;padding:9px 10px;margin:5px 0;color:var(--muted);font-size:13px}
+#pairButton.highlight{color:var(--green);background:var(--soft);font-weight:600}
+#pairDialog{width:min(420px,94vw);border:1px solid var(--line);border-radius:20px;padding:23px;background:var(--paper);color:var(--ink);box-shadow:0 16px 56px #0002}
+#pairDialog::backdrop{background:#12161d55}
+.pairHead,.pairActions{display:flex;align-items:center;gap:10px}
+#pairTitle{font-size:18px;margin:0}
+#pairTime{margin-left:auto;font-size:12px;color:var(--muted)}
+#pairPeer{overflow-wrap:anywhere;text-align:center;font-size:13px;color:var(--muted)}
+#pairCode{margin:8px 0 16px;background:var(--soft);padding:15px 0;border-radius:13px;text-align:center;font:600 clamp(21px,6vw,31px)/1.3 ui-monospace,monospace;letter-spacing:.08em}
+#pairRisk{font-size:13px;color:var(--muted)}
+#pairError{color:var(--warn)}
+.pairActions{justify-content:flex-end;margin-top:20px}
+.pairActions button{padding:9px 16px;border:1px solid var(--line);border-radius:20px}
+#pairConfirm{background:var(--ink);color:var(--paper);border-color:transparent}
 .top{padding:0 18px;min-height:60px;gap:12px}
 #heading{font-size:16px;font-weight:570}
 #location{margin-left:auto;color:var(--muted);font-size:13px;max-width:43%;flex-shrink:0}

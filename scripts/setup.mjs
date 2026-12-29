@@ -10,7 +10,13 @@ import {message} from '../plugins/codex-lan/conversation.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const readVersion = dir => JSON.parse(readFileSync(join(dir,'plugins/codex-lan/plugin.json'),'utf8')).version;
 
-export function plan({previous, legacy, group, external, first, fromV2, oidc}) {
+export function plan({previous, legacy, group, external, first, fromV2, oidc, joining}) {
+  if (joining || previous?.pairPending || previous?.paired) {
+    if (first || fromV2 || legacy || group || external || oidc || previous?.until || previous?.fromV2 || previous?.external ||
+        (previous && (!!previous.pairPending === !!previous.paired || joining && previous.paired)))
+      throw Error('不能覆盖已有设备组或更改验证方式。升级时请省略 --join。');
+    return previous?.paired ? 'paired' : 'pending';
+  }
   if (first && (previous || group || legacy || external || fromV2))
     throw Error('已有设备组或指定了其他安装方式，请移除 --first。');
   if (previous?.until && !oidc) throw Error('升级需要沿用原来的 OpenAI 登录设置。');
@@ -35,9 +41,9 @@ function run(...args) {
 
 async function main() {
   const flags = new Set(process.argv.slice(2));
-  if ([...flags].some(f => !['--check','--apply','--first','--from-v2','--desktop'].includes(f))
+  if ([...flags].some(f => !['--check','--apply','--first','--join','--from-v2','--desktop'].includes(f))
     || flags.has('--apply') && flags.has('--check'))
-    throw Error('用法 node scripts/setup.mjs [--check | --apply] [--first | --from-v2] [--desktop]');
+    throw Error('用法 node scripts/setup.mjs [--check | --apply] [--first | --join | --from-v2] [--desktop]');
   const [major, minor] = process.versions.node.split('.').map(Number);
   if (major < 22 || major === 22 && minor < 13) throw Error('需要 Node.js 22.13 或更新版本。');
   const desktop = flags.has('--desktop');
@@ -52,7 +58,7 @@ async function main() {
   const keyPath = external ? resolve(external) : join(base,'devices.key');
   const group = existsSync(keyPath);
   const mode = plan({previous, legacy:existsSync(join(dirname(base),'v2','config.json')),
-    group, external, first:flags.has('--first'), fromV2:flags.has('--from-v2'),
+    group, external, joining:flags.has('--join'), first:flags.has('--first'), fromV2:flags.has('--from-v2'),
     oidc:process.env.CODEX_LAN_OIDC_CLIENT_ID});
   if (mode !== 'legacy' && (group || external)) {
     const st = lstatSync(keyPath, {throwIfNoEntry:false});
@@ -62,7 +68,7 @@ async function main() {
   const version = readVersion(root);
   console.log('Codex LAN', version, '·', process.platform, '· Node.js', process.version);
   const labels = {first:'创建新组',join:'使用预先放好的组文件',upgrade:'沿用本机设备组',
-    legacy:'沿用旧版设备组','need-group':'需要设备组文件或指定第一台电脑',
+    legacy:'沿用旧版设备组',pending:'等待在面板中核对短码',paired:'沿用已配对的设备组','need-group':'用 --join 加入已有组或 --first 建立新组',
     'confirm-legacy':'检测到 2.0 配置，请核对后使用 --from-v2'};
   console.log('安装方式 ·',labels[mode]);
   await host.withServer(host.identity);
@@ -78,14 +84,14 @@ async function main() {
     return;
   }
   if (mode === 'need-group' || mode === 'confirm-legacy')
-    throw Error('尚未确定设备组。第一台全新设备使用 --first，其他设备先放好组文件，旧版设备请见 README。');
-  if (status?.pending || status?.hosted?.some(j=>j.running))
-    throw Error('请等待远程任务结束并处理待发队列。');
+    throw Error('尚未确定设备组。第一台全新设备使用 --first，其他新设备使用 --join，旧版设备请见 README。');
+  if (status?.pairing?.id || status?.pending || status?.hosted?.some(j=>j.running))
+    throw Error('请先结束配对、等待远程任务结束并处理待发队列。');
   const installed = join(base,'app');
   let current = false;
   try { current = status?.version === version && readVersion(installed) === version && !status.status; } catch {}
   if (current) console.log('当前版本已运行，跳过重装。');
-  else run('lan.mjs','install','--no-open',...(mode==='legacy'?['--from-v2']:[]));
+  else run('lan.mjs','install','--no-open',...(mode==='legacy'?['--from-v2']:mode==='pending'?['--join']:[]));
   if (desktop) {
     const entry = process.platform==='win32' ? join(base,'native','CodexLanDesktop.exe')
       : join(homedir(),'.local','share','applications','codex-lan-shared-chatgpt.desktop');
@@ -96,7 +102,8 @@ async function main() {
   run('lan.mjs','doctor');
   const verified = await local('status');
   if (verified.version !== version || verified.status) throw Error('服务状态异常，请查看诊断结果。');
-  if (!verified.devices.length) console.log('本机已就绪，尚未验证跨设备连接。');
+  if (verified.pairing?.pending) console.log('请在已信任电脑点「添加设备」，再在本机点「加入设备组」。');
+  else if (!verified.devices.length) console.log('本机已就绪，尚未验证跨设备连接。');
   else console.log('已发现可信设备，尚未发送测试消息。');
 }
 

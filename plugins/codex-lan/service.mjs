@@ -6,10 +6,12 @@ import host from './host.cjs';
 import {settings,origin,base} from './client.mjs';
 import {observer} from './signals.mjs';
 import {notifier} from './notify.mjs';
+import {pairing} from './pair.mjs';
+import {savePair} from './group.mjs';
 import {mesh,localNets} from './link.mjs';
 import {conversations,message} from './conversation.mjs';
 const config=settings();
-const key=Buffer.from(config.secret,'hex');
+let key=Buffer.from(config.secret,'hex');
 const queueOwner=createHmac('sha256',Buffer.from(config.token,'hex')).update('lan-queue-owner').digest('hex');
 if(config.bin)process.env.CODEX_LAN_CLI=config.bin;
 let link,state='START',refreshing,netid='',closed=false,account,checking,checkedAt=0;
@@ -50,7 +52,30 @@ async function identity(){
   checkedAt=Date.now();
   return k;
 }
-function disconnect(){link?.close();link=null;views.clear();alerts.clear();}
+const pair=pairing({
+  verify:async()=>{
+    const prior=link;
+    const id=await verify();
+    if(!prior||link!==prior||closed||state||id!==account||config.until)host.problem('PAIR');
+    return id;
+  },
+  readKey:()=>{
+    if(config.pairPending||config.until)host.problem('PAIR');
+    return key;
+  },
+  saveKey:next=>{
+    if(!config.pairPending||link?.peers.size||localFeed?.handle.pending())host.problem('PAIR');
+    const saved=savePair(base,config,next,account);
+    Object.assign(config,saved);
+    key=next;
+    setImmediate(async()=>{
+      await refreshing;
+      disconnect();state='START';
+      await refresh();
+    });
+  }
+});
+function disconnect(){pair.close();link?.close();link=null;views.clear();alerts.clear();}
 async function verify(){
   try{return await identity();}
   catch(e){disconnect();state=e.code||'LOGIN';throw e;}
@@ -64,7 +89,7 @@ async function discover(){
   if(closed)return;
   if(!localFeed||localFeed.account!==k)localFeed={account:k,handle:conversations(k,host,{authorize:async()=>{if(closed||state||await verify()!==k)host.problem('MISMATCH');}})};
   const {handle}=localFeed;
-  const next=mesh({nets,key,handler:async(action,args,peer)=>{
+  const next=mesh({nets,key,pair,pendingPair:!!config.pairPending,handler:async(action,args,peer)=>{
     if(config.until&&config.until<=Date.now())host.problem('OIDC');
     if(streaming(action,args)&&Date.now()-checkedAt>4000)await verify();
     const data=await handle(action,args,peer);
@@ -86,13 +111,23 @@ function status(){
   if(config.until&&config.until<=Date.now()){disconnect();state='OIDC';}
   for(const id of views.keys())if(!link?.peers.has(id))views.delete(id);
   const stats=link?.stats()||{};
-  return {version:'3.5.0',pending:localFeed?.handle.pending()||0,local:hostname(),hosted:!state&&localFeed?localFeed.handle.hosted():undefined,status:state==='START'?'正在核对本机账号…':state?message({code:state}):stats.problem?message({code:stats.problem}):'',
+  return {version:'3.6.0',pairing:{...pair.status(),pending:!!config.pairPending,disabled:!!config.until},pending:localFeed?.handle.pending()||0,local:hostname(),hosted:!state&&localFeed?localFeed.handle.hosted():undefined,status:state==='START'?'正在核对本机账号…':state?message({code:state}):stats.problem?message({code:stats.problem}):'',
     notices:alerts.status(),networkCount:stats.networkCount||0,seen:stats.seen||0,
     devices:link?[...link.peers.values()].map(p=>({id:p.id,name:p.name,system:p.system,fork:p.fork,files:p.files,queue:p.queue,events:p.events||[],titleRevision:p.titleRevision,
       lamps:p.signals&&Date.now()-(p.sampled||0)<22000?tracker(p).snapshot().map(({id,state})=>({id,state})):[]})):[]};
 }
 async function dispatch(action,args){
   if(action==='status')return status();
+  if(action==='pair'){
+    if(args.mode==='offer'||args.mode==='join'){
+      if(config.until||!!config.pairPending!==(args.mode==='join'))host.problem('PAIR');
+      await refresh();
+      if(!link||state||closed)host.problem('PAIR');
+      await pair.begin(args.mode,localNets());
+      link?.announce();
+    }else await pair.act(args.mode,args.id);
+    return status().pairing;
+  }
   if(action==='notifications'){
     if(args.mode==='test')return alerts.test();
     return alerts.configure(args.mode);
