@@ -1,6 +1,6 @@
 import {outbox} from './queue.mjs';
 import {uploads,storeFiles} from './files.mjs';
-import {withExisting,isLoaded} from './shared.mjs';
+import {withExisting,withNewThread,isLoaded} from './shared.mjs';
 import host from './host.cjs';
 import {createHash,randomBytes} from 'node:crypto';
 import {pictureStore,extract} from './pictures.mjs';
@@ -187,7 +187,7 @@ export function conversations(account,driver=host,options={}) {
     const prev=timestamps.get(requestId);
     if(prev){
       if(prev.peer!==peer||prev.create!==create||prev.branch!==branch||prev.baseId!==baseId||(!create&&prev.id!==id))problem('REQUEST');
-      return {accepted:true,id:prev.id,lamp:prev.lamp};
+      return {accepted:true,id:prev.id,lamp:prev.lamp,...(prev.shared?{shared:true}:{})};
     }
     if(create)id='new:'+requestId;
     if(jobs.get(id)?.running||[...jobs.values()].some(x=>x.running&&x.requestId===requestId)||[...jobs.values()].filter(x=>x.running).length>=2)problem('BUSY');
@@ -236,7 +236,8 @@ export function conversations(account,driver=host,options={}) {
         finish(blocked&&!job.shared?'APPROVAL':['completed','interrupted'].includes(p.turn.status)?null:'SEND');
       }
     }
-    const run=create?driver.withServer.bind(driver):(fn,notify)=>withExisting(driver,id,account,fn,notify,requireShared==='yes');
+    const run=create?(fn,notify)=>withNewThread(driver,account,fn,notify)
+      :(fn,notify)=>withExisting(driver,id,account,fn,notify,requireShared==='yes');
     run(async (rpc,shared=false)=>{
       job.shared=shared;
       if(await driver.identity(rpc)!==account)problem('MISMATCH');
@@ -315,7 +316,7 @@ export function conversations(account,driver=host,options={}) {
       recent.delete(id);recent.set(id,Date.now());
       if(recent.size>20)recent.delete(recent.keys().next().value);
       const lamp=jobSignal(id,job);
-      timestamps.set(requestId,{time:Date.now(),id,peer,create,branch,baseId,lamp});
+      timestamps.set(requestId,{time:Date.now(),id,peer,create,branch,baseId,lamp,shared});
       resolve({accepted:true,id,lamp,...(shared?{shared:true}:{})});
       timer=setTimeout(()=>finish('TIMEOUT'),30*60*1000);
       timer.unref();

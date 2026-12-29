@@ -968,9 +968,7 @@ async function view(s,older=false,background=false){
     logs.forEach((el,i)=>{if(i<savedOpen.length)el.open=savedOpen[i];});
     s.ready=true;s.busy=!!(data.running||data.unfinished);s.req=data.running?data.requestId:null;s.stopping=false;
     s.writerBusy=!!data.writerBusy&&!s.busy;s.lastDone=data.lamp?.state==='done';
-    s.shared=!!data.shared;
-    $('location').textContent=states.get(s.device).name+(s.shared?' · 已连接共享进程':'');
-    $('location').title=s.shared?'目标会话已在宿主机共享进程加载，接入同一进程的客户端可接收事件。':'宿主机未共享这条会话。原生窗口可能只显示占用标记。';
+    showConnection(s,data.shared);
     s.stream=data.running&&!s.req?data.stream:null;s.rev=data.rev||'0';
     mark(s,data.lamp?.state||(s.busy?'running':undefined));
     s.current={model:data.model,effort:data.effort};s.revision=data.revision;
@@ -1040,6 +1038,11 @@ box.onkeydown=e=>{
 
 $('compose').onsubmit=e=>{e.preventDefault();if(queueMode(selected))void enqueueMessage();else void submitMessage(false);};
 $('branchSend').onclick=()=>{if(!$('branchSend').disabled)void submitMessage(true);};
+function showConnection(s,shared){
+  s.shared=!!shared;
+  $('location').textContent=states.get(s.device).name+(s.shared?' · 已连接共享进程':'');
+  $('location').title=s.shared?'目标会话已在宿主机共享进程加载，接入同一进程的客户端可接收事件。':'宿主机未共享这条会话。原生侧栏可能延迟更新。';
+}
 async function submitMessage(branch){
   const s=selected,text=box.value.trim(),files=attachmentsFor(s);
   if(isHost(s)||!s?.ready||s.busy||s.loading||(!text&&!files.length)||sending.has(s.key))return;
@@ -1075,7 +1078,7 @@ async function submitMessage(branch){
       renderModels(s);list();$('list').scrollTop=0;
     }
     mark(s,accepted.lamp?.state||'running');
-    s.req=requestId;s.shared=!!accepted.shared;feedback(s.shared?'共享进程正在处理…':'原电脑正在处理…');if(embedded&&!box.value)s.editing=false;
+    s.req=requestId;showConnection(s,accepted.shared);feedback(s.shared?'共享进程正在处理…':'原电脑正在处理…');if(embedded&&!box.value)s.editing=false;
     controls();bottom();void watch(s);
   }catch(err){
     if(files.length)void call('discard',{device:s.device,requestId}).catch(()=>{});

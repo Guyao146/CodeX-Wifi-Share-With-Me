@@ -88,7 +88,7 @@ export async function connectShared(path,onEvent=()=>{}){
       socket.once('error',e=>{clearTimeout(timer);no(e);});
       socket.once('close',()=>{clearTimeout(timer);no(new Error('offline'));});
     });
-    const info=await rpc('initialize',{clientInfo:{name:'codex_lan',version:'3.6.0'},capabilities:{experimentalApi:true}},3000);
+    const info=await rpc('initialize',{clientInfo:{name:'codex_lan',version:'3.6.1'},capabilities:{experimentalApi:true}},3000);
     const match=/\/(\d+)\.(\d+)/.exec(info?.userAgent||'');
     if(!match||+match[1]===0&&+match[2]<180)problem('VERSION');
     write({method:'initialized'});ready=true;
@@ -113,7 +113,13 @@ export async function sharedAvailable(account){
     return await host.identity(conn.rpc)===account;
   }catch{return false;}finally{conn?.close();}
 }
-export async function withExisting(driver,id,account,fn,notify,requireShared=false){
+export function withExisting(driver,id,account,fn,notify,requireShared=false){
+  return withThread(driver,account,fn,notify,{id,requireShared});
+}
+export function withNewThread(driver,account,fn,notify){
+  return withThread(driver,account,fn,notify,{create:true});
+}
+async function withThread(driver,account,fn,notify,{id,create=false,requireShared=false}){
   const open=driver.sharedConnection||connectShared;
   const path=driver.sharedConnection?'adapter':driver===host&&controlPath();
   let conn,attached=false;
@@ -121,7 +127,9 @@ export async function withExisting(driver,id,account,fn,notify,requireShared=fal
     try{
       conn=await open(path,event=>{if(attached)notify?.(event);});
       if(await driver.identity(conn.rpc)!==account)problem('MISMATCH');
-      if(await isLoaded(conn.rpc,id)){
+      // A new thread has no id to look up. Starting it here lets the desktop
+      // receive thread/started; it can subscribe when the user opens the row.
+      if(create||await isLoaded(conn.rpc,id)){
         attached=true;
         return await fn(conn.rpc,true);
       }
@@ -131,6 +139,6 @@ export async function withExisting(driver,id,account,fn,notify,requireShared=fal
     }finally{conn?.close();}
   }
   if(requireShared)problem('SHARED');
-  if(notify&&driver===host&&host.hasWriter(id))problem('WRITER');
+  if(!create&&notify&&driver===host&&host.hasWriter(id))problem('WRITER');
   return driver.withServer(fn,notify);
 }

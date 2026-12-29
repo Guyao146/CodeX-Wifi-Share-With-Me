@@ -42,6 +42,57 @@ async function isolated(t){
   await mkdir(join(home,'.codex-lan','v3'),{recursive:true,mode:0o700});
   return home;
 }
+test('新会话和分支通过共享进程创建，保留工作目录及首轮事件，只提交一次',async()=>{
+  const fresh='01912345-1111-7777-8888-123456789abd';
+  for(const action of ['create','fork']){
+    const calls=[];
+    const driver={
+      identity:async()=>'same',
+      collect:async()=>({id,cwd:'project',projectId:'project-1'}),
+      withServer:async()=>assert.fail('must not start a background writer'),
+      sharedConnection:async(_,notify)=>({close(){},rpc:async(method,p)=>{
+        calls.push(method);
+        if(method==='thread/turns/list')return {data:[]};
+        if(method==='thread/start'||method==='thread/fork'){
+          assert.equal(p.cwd,'project');
+          if(action==='create')assert.equal(p.projectId,'project-1');
+          else assert.equal(p.threadId,id);
+          return {thread:{id:fresh,forkedFromId:id},cwd:p.cwd,sandbox:{type:'workspaceWrite'},approvalPolicy:'on-request'};
+        }
+        if(method==='thread/read')return {thread:{id:fresh,status:{type:'idle'}}};
+        if(method==='turn/start'){
+          assert.equal(p.threadId,fresh);
+          notify({method:'item/agentMessage/delta',params:{threadId:fresh,turnId:'abc',itemId:'item',delta:'started'}});
+          notify({method:'turn/completed',params:{threadId:fresh,turn:{id:'abc',status:'completed'}}});
+          return {turn:{id:'abc'}};
+        }
+        assert.fail(method);
+      }})
+    };
+    const service=conversations('same',driver);
+    const args={baseId:id,text:'test',requestId:'c'.repeat(32)};
+    const first=await service(action,args);
+    assert.equal(first.id,fresh);assert.equal(first.shared,true);
+    assert.equal((await service(action,args)).shared,true);
+    assert.equal((await service('watch',{id:fresh,requestId:args.requestId})).partial,'started');
+    assert.equal(calls.filter(c=>c==='turn/start').length,1);
+    assert.equal(calls.filter(c=>c===(action==='create'?'thread/start':'thread/fork')).length,1);
+  }
+});
+test('共享进程账号不匹配或创建后断线，禁止回退重发',async()=>{
+  for(const code of ['MISMATCH','CLI']){
+    let creates=0,fallbacks=0;
+    const service=conversations('same',{
+      newDirectory:()=>'.',identity:async()=>code==='MISMATCH'?'other':'same',
+      sharedConnection:async()=>({close(){},rpc:async method=>{
+        assert.equal(method,'thread/start');creates++;
+        throw Object.assign(Error('CLI'),{code:'CLI'});
+      }}),withServer:async()=>{fallbacks++;throw Error('unexpected fallback');}
+    });
+    await assert.rejects(service('create',{text:'test',requestId:'c'.repeat(32)}),{code});
+    assert.equal(creates,code==='MISMATCH'?0:1);assert.equal(fallbacks,0);
+  }
+});
 test('Linux 拒绝不安全的本机共享指针和运行目录',{skip:process.platform!=='linux'},async t=>{
   const home=await isolated(t),root=runtimeRoot(home,true);
   await writeFile(join(root,'current'),'../../elsewhere',{mode:0o600});
@@ -123,7 +174,7 @@ const config='model_provider = "local_test"\nmodel = "gpt-6.3-astra"\n[model_pro
       assert.equal(events.filter(e=>e.method==='item/agentMessage/delta').map(e=>e.params.delta).join(''),'demo OK');
       events.length=0;
       const service=conversations('test',{
-        identity:async()=> 'test',collect:async()=>({id,cwd:home}),
+        identity:async()=> 'test',collect:async()=>({id,cwd:home}),newDirectory:()=>home,
         sharedConnection:(_,note)=>connectShared(path,note),
         withServer:async(fn,notify)=>{assert.equal(notify,undefined,'attempted to take a second lock');return fn(b.rpc);}
       });
@@ -153,6 +204,19 @@ const config='model_provider = "local_test"\nmodel = "gpt-6.3-astra"\n[model_pro
           assert.ok(side.some(e=>e.method===method&&e.params.threadId===id&&e.params.item.type==='commandExecution'));
       }
       assert.equal((await b.rpc('thread/read',{threadId:result.thread.id,includeTurns:false})).thread.status.type,'idle');
+      // The desktop has never subscribed to this new thread. Check its own
+      // notification stream before consulting thread/list or resuming the id.
+      events.length=0;
+      const freshRequest='d'.repeat(32);
+      const created=await service('create',{requestId:freshRequest,text:'remote sidebar fixture'});
+      assert.ok(created.shared);assert.notEqual(created.id,id);
+      await until(()=>events.some(e=>e.method==='thread/started'&&e.params.thread.id===created.id));
+      assert.equal(events.filter(e=>e.method==='thread/started'&&e.params.thread.id===created.id).length,1);
+      await until(()=>events.some(e=>e.method==='thread/readState/changed'&&e.params.threadId===created.id));
+      const listed=await call('thread/list',{archived:false,useStateDbOnly:true,limit:10});
+      assert.ok(listed.data.some(t=>t.id===created.id&&t.preview.includes('remote sidebar fixture')));
+      const latest=await service('watch',{id:created.id,requestId:freshRequest});
+      assert.equal(latest.partial,'demo OK');assert.equal(latest.error,null);
     }finally{b.close();child.stdin.end();}
     const [code]=await exit;assert.equal(code,0);
     await delay(100);

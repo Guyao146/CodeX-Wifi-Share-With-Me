@@ -45,16 +45,16 @@ test('局域网范围',()=>{
 });
 test('真实 UDP 发现和双向 TLS 1.3，错误密钥无法连接',async()=>{
  const receiver=createSocket('udp4');
- await new Promise(ok=>receiver.bind(0,'127.0.0.1',ok));const port=receiver.address().port;receiver.close();
+ await new Promise(ok=>receiver.bind(0,'127.0.0.1',ok));const port=receiver.address().port;await new Promise(ok=>receiver.close(ok));
  const base={nets,key,handler:conversations(identity,mock()),port:0,manual:true};
- const a=mesh({...base,name:'Windows'}),b=mesh({...base,name:'Ubuntu',port:port,discoveryPort:port,manual:false});
+ const a=mesh({...base,name:'Windows'}),b=mesh({...base,name:'Ubuntu',discoveryPort:port,manual:false});
  const x=mesh({...base,key:randomBytes(32)});
  const sender=createSocket('udp4');
  try{
   await b.start();await a.start();await x.start();
-  x.dial('127.0.0.1',b.self,port);
+  x.dial('127.0.0.1',b.self,b.servers[0].address().port);
   await delay(150);assert.equal(x.peers.size,0);assert.equal(b.peers.size,0);
-  const receive=mesh({...base,port:port+1,discoveryPort:port+1,manual:false});
+  const receive=mesh(base);
   try{
    await receive.start();
    const dest=receive.servers[0].address().port;

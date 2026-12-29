@@ -68,7 +68,7 @@ async function prepare(){
     }
     throw e;
   }
-  console.log('已安装局域网会话 3.6.0。',verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「加入设备组」并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
+  console.log('已安装局域网会话 3.6.1。',verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「加入设备组」并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
 }
 async function doctor(){
   console.log('系统',process.platform,'· Node.js',process.version);
@@ -84,7 +84,7 @@ async function doctor(){
   await host.withServer(async rpc=>{
     const {data}=await rpc('mcpServerStatus/list',{serverName:'codex-lan'});
     const p=data?.find(s=>s.name==='codex-lan');
-    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.resources?.some(r=>r.uri.endsWith('/auto-v36.html')))host.problem('VERSION');
+    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.resources?.some(r=>r.uri.endsWith('/auto-v361.html')))host.problem('VERSION');
     console.log('Codex 已加载新版侧栏入口和面板。');
   });
 }
