@@ -83,7 +83,7 @@ document.addEventListener('pointerdown',e=>{
   if(!$('noticePanel').contains(e.target)&&!$('bellButton').contains(e.target))panel(false);
 });
 document.addEventListener('keydown',e=>{
-  if($('pairDialog').open)return;
+  if($('pairDialog').open||$('memberDialog').open)return;
   if(e.key==='Escape'&&!$('noticePanel').hidden){e.preventDefault();e.stopImmediatePropagation();panel(false);$('bellButton').focus();}
 });
 function noticeUI(data,text=''){
@@ -233,10 +233,117 @@ function leave(reason){
 }
 let pairInfo,pairBusy=false,pairRevision=0,leavingCross=false;
 const pairDialog=$('pairDialog');
+const memberDialog=$('memberDialog');
+let scopeName='same',pendingChange=null,lastRoster='';
+const groupNames={same:'同账号组',cross:'跨账号组'};
+const verbs={block:'拉黑',unblock:'解除拉黑',leave:'退出此组',create:'创建新组',invite:'邀请设备',join:'加入已有组'};
+function memberUI(){
+  const g=pairInfo?.groups?.[scopeName];
+  if(!g||!memberDialog.open)return;
+  const stamp=JSON.stringify([scopeName,g,pairBusy,pendingChange]);
+  if(stamp===lastRoster)return;
+  lastRoster=stamp;
+  for(const k of ['same','cross']){
+    const b=$(k+'Tab');
+    b.disabled=pairBusy||!!pendingChange;
+    b.setAttribute('aria-pressed',String(scopeName===k));
+  }
+  const list=$('members'),actions=$('memberActions');
+  list.replaceChildren();actions.replaceChildren();
+  function button(parent,caption,fn,style=''){
+    const b=node('button',style,caption);b.type='button';b.disabled=pairBusy;
+    b.onclick=fn;parent.append(b);
+  }
+  function item(row,blocked){
+    const line=node('div','memberLine'),meta=node('div','memberMeta');
+    meta.append(node('strong','',row.name),node('small','',row.id.slice(-8)+' · '+(blocked?'已拉黑':row.online?'在线':'离线')));
+    line.append(node('i',!blocked&&row.online?'onlineLamp':''),meta);
+    const mode=blocked?'unblock':'block';
+    button(line,verbs[mode],()=>ask(mode,row),blocked?'':'memberDanger');
+    list.append(line);
+  }
+  function ask(mode,row){
+    $('memberError').textContent='';
+    pendingChange={mode,scope:scopeName,id:row?.id||'',room:g.room||'',name:row?.name||'',legacy:g.mode==='legacy'};
+    memberUI();$('cancelMember').focus();
+  }
+  const hint=$('memberHint');
+  $('closeMember').disabled=pairBusy;
+  if(pendingChange){
+    const {mode,name,id,legacy}=pendingChange;
+    const who='「'+name+' · '+id.slice(-8)+'」';
+    const transition=legacy?'本机会断开此范围的旧版组。其他电脑需在设备管理中重新配对。':'';
+    hint.textContent=({
+      create:'创建'+groupNames[scopeName]+'，成员均可邀请新设备。'+transition,
+      join:'仅加入你完全信任的组。组内所有成员可读取本机会话、传输文件并运行任务。核对短码并加入后，'+(legacy?'将断开此范围的旧版组。':'设备会自动互通。'),
+      leave:'仅本机退出'+groupNames[scopeName]+'，不会解散组。以后需要重新配对。已开始的任务不会停止。',
+      block:'仅在本机的'+groupNames[scopeName]+'拉黑'+who+'？双方会断开，来自它的本机待发消息将被移除。已开始的任务不停止，其他组及其他成员之间不受影响。',
+      unblock:'允许'+who+'在本机的'+groupNames[scopeName]+'重新连接？如果对方已退出，需要重新配对。'
+    })[mode];
+    button(actions,'取消',()=>{pendingChange=null;memberUI();});
+    actions.lastChild.id='cancelMember';
+    button(actions,mode==='join'?'查找邀请':'确认'+verbs[mode],()=>void changeMembers(pendingChange),'memberPrimary');
+    return;
+  }
+  const managed=g.mode==='managed';
+  hint.textContent=({
+    managed:'本机编号 '+g.self?.slice(-8)+' · '+g.members.length+' 台其他设备。所有成员权限平等。拉黑只影响本机和本组。',
+    legacy:'旧版组没有独立设备身份。先在一台电脑创建新组，再让其他电脑逐台加入。切换前会请你确认。',
+    left:'本机已退出此组。可以创建新组或重新加入已有组。',
+    empty:'一台电脑创建组，另一台选择加入。核对短码后，组内成员可以互相查看会话并运行任务。',
+    disabled:'当前身份模式不支持此范围。服务商模式请使用跨账号组。'
+  })[g.mode];
+  if(g.mode==='disabled')return;
+  if(managed){
+    for(const row of [...g.members].sort((a,b)=>Number(b.online)-Number(a.online)||a.name.localeCompare(b.name)))item(row,false);
+    if(!g.members.length)list.append(node('p','memberEmpty','暂无其他成员，可邀请信任的电脑加入。'));
+  }
+  if(g.blocks.length){
+    list.append(node('h3','','本机黑名单'));
+    for(const row of g.blocks)item(row,true);
+  }
+  if(managed||g.mode==='legacy')button(actions,'退出此组',()=>ask('leave'),'memberDanger');
+  if(managed)button(actions,'邀请设备',()=>void changeMembers({mode:'invite',scope:scopeName,id:'',room:g.room}),'memberPrimary');
+  else{
+    button(actions,'加入已有组',()=>ask('join'));
+    button(actions,'创建新组',()=>ask('create'),'memberPrimary');
+  }
+}
+async function changeMembers(change){
+  if(pairBusy||!change)return;
+  pairBusy=true;pairRevision++;memberUI();
+  $('memberError').textContent='';
+  const {mode,scope,id,room}=change;
+  try{
+    pairInfo=await call('devices',{mode,scope,id,room});
+    pendingChange=null;
+    if(['invite','join'].includes(mode)){
+      memberDialog.close();$('pairError').textContent='';
+      pairUI(pairInfo);pairDialog.showModal();
+    }
+  }catch(e){$('memberError').textContent=e.message;}
+  finally{pairBusy=false;pairRevision++;pairUI(pairInfo);memberUI();void update();}
+}
+function manage(scope){
+  if(pairBusy||!pairInfo?.groups)return;
+  if(pairInfo.id){if(!pairDialog.open)pairDialog.showModal();return;}
+  scopeName=scope;pendingChange=null;lastRoster='';$('memberError').textContent='';
+  if(pairDialog.open)pairDialog.close();
+  if(!memberDialog.open)memberDialog.showModal();
+  memberUI();
+}
+$('sameTab').onclick=()=>manage('same');
+$('crossTab').onclick=()=>manage('cross');
+$('manageButton').onclick=()=>manage(pairInfo?.provider?'cross':'same');
+$('closeMember').onclick=()=>memberDialog.close();
+memberDialog.oncancel=e=>{if(pairBusy)e.preventDefault();};
+
 function pairUI(p){
   pairInfo=p;
   const entry=$('pairButton');
-  entry.hidden=!p;
+  $('manageButton').hidden=!p?.groups;
+  entry.hidden=!p||!p.id&&!!p.groups&&['same','cross'].every(k=>['managed','left','disabled'].includes(p.groups[k]?.mode));
+  memberUI();
   if(!p)return;
   const active=!!p.id,done=p.stage==='done',scope=$('pairScope'),role=$('pairRole');
   if(!p.member||active)leavingCross=false;
@@ -244,21 +351,22 @@ function pairUI(p){
   if(active&&!p.cross)scope.value='same';
   const cross=active||done?!!p.cross:scope.value==='cross';
   if(p.member)role.value='offer';
-  const join=active?p.role==='join':cross?role.value==='join':p.pending;
+  const managedSlot=['managed','left'].includes(p.groups?.[cross?'cross':'same']?.mode);
+  const join=active?p.role==='join':cross?role.value==='join':p.pending||p.groups?.same?.mode==='empty';
   const title=leavingCross?'退出跨账号组':cross?'跨账号组':join?'加入设备组':'添加设备';
-  $('pairLabel').textContent=active?'配对中 · 查看短码':p.member?'设备配对 · 跨账号组已启用':p.provider?'设备配对':p.pending?'加入设备组':'添加设备';
-  entry.classList.toggle('highlight',!p.member&&p.pending||active);
+  $('pairLabel').textContent=active?'配对中 · 查看短码':p.groups&&!p.disabled?'旧版设备配对':p.member?'设备配对 · 跨账号组已启用':p.provider?'设备配对':p.pending?'加入设备组':'添加设备';
+  entry.classList.toggle('highlight',active||!p.groups&&!p.member&&p.pending);
   $('pairSettings').hidden=active||done||p.disabled||leavingCross;
   scope.disabled=!!p.provider||pairBusy;
   role.disabled=pairBusy;
   $('pairRoleLabel').hidden=role.hidden=!cross||!!p.member;
   $('leaveCross').hidden=!p.member||!cross;
   $('leaveCross').disabled=pairBusy;
-  $('pairTitle').textContent=p.stage==='done'?'配对成功':title;
+  $('pairTitle').textContent=p.stage==='done'?'配对成功':p.managed&&active?'设备管理 · '+groupNames[cross?'cross':'same']:title;
   const descriptions={
-    idle:join?'在已信任的电脑点「添加设备」并开启配对，然后在这里查找。':'在新电脑上登录同一 ChatGPT 账号，选择相同工作区，再打开「加入设备组」。',
+    idle:join?'在已信任的电脑点「旧版设备配对」或「添加设备」开启配对，然后在这里查找。':'在新电脑上登录同一 ChatGPT 账号，选择相同工作区，再打开旧版配对入口。',
     opening:'正在开启临时配对…',
-    waiting:'请在新电脑上点「加入设备组」→「查找设备」。两台电脑需在同一局域网。',
+    waiting:'请在新电脑的旧版配对入口点「查找设备」。两台电脑需在同一局域网。',
     looking:'正在查找已开启配对的电脑，请保持两台设备在线。',
     connecting:'正在连接…',handshake:'正在核对本机登录与工作区…',identified:'正在核对设备…',
     verify:join?'请对照已信任电脑的 8 位短码。完全一致后，点击下方按钮申请加入。':'请核对新电脑显示的 8 位短码。完全一致后，在新电脑上申请加入。',
@@ -285,9 +393,15 @@ function pairUI(p){
     descriptions.done='已加入跨账号组。组内所有在线电脑将自动互通，原同账号组保持不变。';
     descriptions.failed='配对中断。请检查网络、两端的配对模式及各自的本机登录或服务商设置。';
   }
+  descriptions.blocked='该设备已被本机拉黑。请先在设备管理中解除拉黑。';
+  if(p.managed){
+    descriptions.waiting='在另一台电脑打开「设备管理」，选择相同的组并点「加入已有组」。';
+    descriptions.looking='正在查找来自设备管理的邀请…';
+    descriptions.done='已加入设备组。设备名单会自动同步，黑名单仅保存在本机。';
+  }
   if(p.stage==='connecting')descriptions.connecting='已发现对方，正在尝试建立加密连接…';
   if(p.reason==='SCOPE'&&['looking','expired'].includes(p.stage)){
-    descriptions[p.stage]='发现了另一种共享范围的邀请。请在两台电脑上都选择「跨账号组」，或都使用同账号与工作区。';
+    descriptions[p.stage]='请在两台电脑上都从「设备管理」发起，或都通过旧版配对入口发起，并选择相同共享范围。';
   }else if(p.stage==='expired'&&!p.attempts&&!p.route){
     descriptions.expired=p.role==='offer'?'邀请超时。未收到有效的配对连接，请检查对方是否选择了相同共享范围，并确认本机允许局域网入站连接。':'没有收到配对邀请。请检查两端共享范围、同一私有子网与 UDP 46882。';
   }
@@ -307,13 +421,17 @@ function pairUI(p){
   $('pairRisk').hidden=p.disabled||done||leavingCross;
   $('pairRisk').classList.toggle('crossRisk',cross);
   $('pairRisk').textContent=cross?'允许不同账号互通。组内所有成员都能查看本机可见会话、传输文件、运行任务、消耗本机额度并邀请新设备。仅限完全信任的电脑，短码不同请取消。':'入组后，组内设备可互相查看会话、传输文件并运行任务。短码不同请立即取消，不要把短码发给别人。';
-  const mode=leavingCross?'leave-cross':!active?(done||p.disabled?'':cross?(join?'cross-join':'cross-offer'):join?'join':'offer'):
+  if(!active&&!done&&managedSlot&&p.stage==='idle'){
+    $('pairMessage').textContent='此范围已切换到设备管理。请在设备管理中邀请或加入。';
+    $('pairRoleLabel').hidden=role.hidden=$('leaveCross').hidden=true;
+  }
+  const mode=leavingCross?'leave-cross':!active?(done||p.disabled?'':managedSlot?'manage':cross?(join?'cross-join':'cross-offer'):join?'join':'offer'):
     join&&p.stage==='verify'?'request':!join&&p.stage==='requested'?'approve':'';
   const ok=$('pairConfirm');
   ok.hidden=!mode;
-  ok.textContent=({'leave-cross':'确认退出','cross-join':'查找跨账号组','cross-offer':'开启跨账号邀请',join:'查找设备',offer:'开启配对',request:cross?'短码一致，申请跨账号加入':'短码一致，申请加入',approve:cross?'允许跨账号共享':'允许加入'})[mode]||'';
+  ok.textContent=({manage:'打开设备管理','leave-cross':'确认退出','cross-join':'查找跨账号组','cross-offer':'开启跨账号邀请',join:'查找设备',offer:'开启配对',request:cross?'短码一致，申请跨账号加入':'短码一致，申请加入',approve:cross?'允许跨账号共享':'允许加入'})[mode]||'';
   ok.disabled=pairBusy;
-  ok.onclick=()=>{if(mode)void pairAction(mode,p.id);};
+  ok.onclick=()=>{if(mode==='manage')manage(cross?'cross':'same');else if(mode)void pairAction(mode,p.id);};
   $('pairCancel').textContent=leavingCross?'取消':active?'取消配对':p.stage==='done'?'完成':'关闭';
   $('pairCancel').disabled=pairBusy||p.stage==='sent';
   timeLeft();
@@ -337,8 +455,8 @@ $('pairScope').onchange=$('pairRole').onchange=()=>{leavingCross=false;pairUI(pa
 $('leaveCross').onclick=()=>{leavingCross=true;pairUI(pairInfo);};
 $('pairButton').onclick=()=>{
   leavingCross=false;
-  $('pairScope').value=pairInfo.provider||pairInfo.member?'cross':'same';
-  $('pairRole').value=pairInfo.pending&&!pairInfo.member?'join':'offer';
+  $('pairScope').value=pairInfo.provider||pairInfo.member||['managed','left'].includes(pairInfo.groups?.same?.mode)?'cross':'same';
+  $('pairRole').value=(pairInfo.provider||pairInfo.pending)&&!pairInfo.member?'join':'offer';
   $('pairError').textContent='';
   pairUI(pairInfo);pairDialog.showModal();void update();
 };
@@ -1154,7 +1272,7 @@ query.onkeydown=e=>{
 };
 if(/Mac/i.test(navigator.platform))$('shortcut').textContent='⌘ K';
 document.addEventListener('keydown',e=>{
-  if($('pairDialog').open)return;
+  if($('pairDialog').open||$('memberDialog').open)return;
   if($('viewer').open)return;
   if(!e.isComposing&&selected&&embedded){
     if(e.key==='Escape'&&selected.editing){e.preventDefault();setEditor(false);return;}

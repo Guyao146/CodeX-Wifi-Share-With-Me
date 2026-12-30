@@ -9,6 +9,9 @@ import {entry,timeline,track} from './activity.mjs';
 import {signalReader,classify,jobSignal,signal} from './signals.mjs';
 const {problem,uuid}=host;
 export const errors={
+  MANAGE:'设备组已变化或设备身份无效，请重新查看设备管理。',
+  MEMBER_LIMIT:'此组已达到 64 条身份记录上限，请新建组后重新邀请。',
+  BLOCKED:'本机已拉黑该设备。若需恢复，请先在设备管理中解除拉黑。',
   PAIR:'配对已失效或与现有设备组冲突，请核对设备组设置后重试。',
   QUEUE_VERSION:'请先将两端的局域网会话升级到 3.5。',
   QUEUE_FULL:'队列已满。每条会话最多等候 12 条，所有队列附件合计最多 96 MiB。',
@@ -252,11 +255,13 @@ export function conversations(account,driver=host,options={}) {
         const ref=baseId?await driver.collect(rpc,'workspace',account,baseId):null;
         if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
         const cwd=ref?.cwd||driver.newDirectory();
+        options.checkPeer?.(peer);
         if(branch){
           if(ref?.id!==baseId||ref.status?.type==='active'||jobs.get(baseId)?.running)problem('BUSY');
           const prior=await history(rpc,baseId);
           if(prior.running||prior.unfinished)problem('BUSY');
           if(await driver.identity(rpc,account)!==account)problem('MISMATCH');
+          options.checkPeer?.(peer);
           session=await rpc('thread/fork',{...policy,threadId:baseId,cwd,ephemeral:false,excludeTurns:true,
             deferGoalContinuation:true,...(model?{model}:{})});
           if(session.thread?.forkedFromId!==baseId||session.cwd!==cwd)problem('FORK');
@@ -275,6 +280,7 @@ export function conversations(account,driver=host,options={}) {
           if(thread?.id!==id||thread.status?.type!=='idle')problem('BUSY');
           if(!await isLoaded(rpc,id))problem('SHARED');
         }
+        options.checkPeer?.(peer);
         session=await rpc('thread/resume',shared?{threadId:id,excludeTurns:true}:{threadId:id,cwd:selected.cwd,excludeTurns:true,...policy});
         if(session.thread?.id!==selected.id||session.thread?.status?.type==='active')problem('BUSY');
       }
@@ -284,6 +290,7 @@ export function conversations(account,driver=host,options={}) {
       if((session.sandbox?.type!=='workspaceWrite'&&!(shared&&session.sandbox?.type==='readOnly'))||session.approvalPolicy!=='on-request')problem('APPROVAL');
       if(queued?.cancelled)problem('GONE');
       const input=text.trim()?[{type:'text',text:text.trim(),text_elements:[]}]:[];
+      options.checkPeer?.(peer);
       const saved=attachments.length?await storeFiles(id,attachments,driver.attachmentHome):null;
       if(saved){
         input.push(...saved.inputs);attachments.length=0;
@@ -295,6 +302,7 @@ export function conversations(account,driver=host,options={}) {
           const {thread}=await rpc('thread/read',{threadId:id,includeTurns:false});
           if(thread?.id!==id||thread.status?.type!=='idle')problem('BUSY');
         }
+        options.checkPeer?.(peer);
         if(queued){
           if(queued.cancelled)problem('GONE');
           queued.committing=true;
@@ -375,6 +383,7 @@ export function conversations(account,driver=host,options={}) {
         if(timestamps.has(args.requestId)&&!queue.reserved(args.requestId))problem('REQUEST');
         await driver.withServer(rpc=>driver.collect(rpc,'view',account,args.id));
         const {id,requestId,model,effort,fileCount,text,requireShared}=args;
+        options.checkPeer?.(peer);
         return queue.add({id,requestId,model,effort,fileCount,text,requireShared},peer,owner,
           ()=>files.take(peer,requestId,'send:'+id,fileCount));
       }
@@ -460,5 +469,6 @@ export function conversations(account,driver=host,options={}) {
   }
   handle.hosted=hosted;
   handle.pending=()=>queue.size;
+  handle.revoke=allowed=>queue.revoke(allowed);
   return handle;
 }

@@ -31,9 +31,9 @@ async function prepare(){
   const {key,created,pairPending,paired}=groupKey({base,source:here,identity,fromV2,group,verified,previous,joining:provider||process.argv.includes('--join')});
   if(created)console.log('已生成个人设备组文件。请保管好',join(base,'devices.key'),'，不要放入公开仓库。');
   const account=createHmac('sha256',key).update('check:'+identity).digest('hex');
-  if(previous?.cross&&previous.account!==account)host.problem('MISMATCH');
+  if((previous?.cross||previous?.devices)&&previous.account!==account)host.problem('MISMATCH');
   const [bin,...prefix]=host.codexBin();
-  const config={provider,cross:previous?.cross,bin:prefix.length||process.platform==='win32'?'':bin,account,secret:key.toString('hex'),token:randomBytes(32).toString('hex'),until:verified?.until??null,fromV2,external:!!group,pairPending,paired};
+  const config={provider,devices:previous?.devices,cross:previous?.cross,bin:prefix.length||process.platform==='win32'?'':bin,account,secret:key.toString('hex'),token:randomBytes(32).toString('hex'),until:verified?.until??null,fromV2,external:!!group,pairPending,paired};
   mkdirSync(base,{recursive:true,mode:0o700});
   if(process.platform!=='win32')chmodSync(base,0o700);
   if(existsSync(join(base,'config.json'))){
@@ -71,7 +71,7 @@ async function prepare(){
     }
     throw e;
   }
-  console.log('已安装局域网会话 3.7.1。',provider?'使用服务商模式。请打开「设备配对」加入跨账号组。':verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「加入设备组」并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
+  console.log('已安装局域网会话 3.8.0。',previous?.devices?'已保留设备管理配置。':provider?'使用服务商模式。请在「设备管理」中选择跨账号组。':verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「设备管理」，加入已有组并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
 }
 function reportPair(state){
   const {role,stage,cross,attempts,route,reason,listening}=state.pairing||{};
@@ -96,15 +96,20 @@ async function doctor(){
   const state=await local('status');
   console.log('服务版本',state.version,'· 本机网卡',state.networkCount,'· 在线设备',state.devices.length,'· 匹配的发现通知',state.seen);
   if(state.pairing?.stage&&state.pairing.stage!=='idle')reportPair(state);
-  if(state.pairing?.member)console.log('跨账号组已启用。');
+  for(const [scope,g] of Object.entries(state.pairing?.groups||{})){
+    const name=scope==='same'?'同账号组':'跨账号组';
+    if(g.mode==='managed')console.log(name,'· 其他设备',g.members.length,'· 本机拉黑',g.blocks.length);
+    if(g.mode==='left')console.log(name,'· 本机已退出');
+  }
+  if(state.pairing?.member)console.log('已启用旧版跨账号组。');
   else if(provider)console.log('请在「设备配对」中加入跨账号组。');
-  else if(state.pairing?.pending)console.log('等待配对。打开局域网会话，点击「加入设备组」。');
+  else if(state.pairing?.pending)console.log('等待配对。打开「设备管理」加入已有组。');
   if(state.notices)console.log('系统通知',({all:'已开启',attention:'仅需处理',off:'关闭'})[state.notices.mode],state.notices.error||'');
   if(state.status)console.log(state.status);
   await host.withServer(async rpc=>{
     const {data}=await rpc('mcpServerStatus/list',{serverName:'codex-lan'});
     const p=data?.find(s=>s.name==='codex-lan');
-    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.resources?.some(r=>r.uri.endsWith('/auto-v371.html')))host.problem('VERSION');
+    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.tools.lan_devices||!p.resources?.some(r=>r.uri.endsWith('/auto-v38.html')))host.problem('VERSION');
     console.log('Codex 已加载新版侧栏入口和面板。');
   });
 }

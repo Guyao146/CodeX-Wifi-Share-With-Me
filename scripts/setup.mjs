@@ -108,8 +108,8 @@ async function main() {
   run('lan.mjs','doctor');
   const verified = await local('status');
   if (verified.version !== version || verified.status) throw Error('服务状态异常，请查看诊断结果。');
-  if (mode==='provider'&&!verified.pairing?.member) console.log('打开「局域网会话」→「设备配对」，在两台电脑上核对短码后加入跨账号组。');
-  else if (verified.pairing?.pending&&!verified.pairing?.member) console.log('请在已信任电脑点「添加设备」，再在本机点「加入设备组」。');
+  if (mode==='provider'&&!verified.pairing?.member&&!verified.pairing?.groups?.cross?.room) console.log('打开「局域网会话」→「设备管理」→「跨账号组」，核对短码后加入已有组。');
+  else if (verified.pairing?.pending&&!verified.pairing?.member) console.log('在「设备管理」中邀请和加入已有组。连接旧版设备组请沿用旧版配对入口。');
   else if (!verified.devices.length) console.log('本机已就绪，尚未验证跨设备连接。');
   else console.log('已发现可信设备，尚未发送测试消息。');
 }

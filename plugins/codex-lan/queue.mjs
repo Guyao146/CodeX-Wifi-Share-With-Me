@@ -34,7 +34,7 @@ export function outbox({execute,blocked,authorize,describe,delay=3000}){
     if(blocked(it.args.id)){schedule(t,delay);return;}
     t.working=true;
     try{
-      await authorize();
+      await authorize(it.peer);
       if(it.cancelled)return;
       await execute(it);
       remove(t,it,true);
@@ -82,7 +82,15 @@ export function outbox({execute,blocked,authorize,describe,delay=3000}){
     it.cancelled=true;remove(t,it);schedule(t,100);
     return list(id,owner);
   }
-  return {list,add,cancel,has:id=>threads.has(id),reserved:rid=>{forget();return !!find(rid)||done.has(rid);},
+  function revoke(allowed){
+    for(const t of threads.values()){
+      for(const it of [...t.items])if(!allowed(it.peer)&&(!it.committing||it.error)){
+        it.cancelled=true;remove(t,it);
+      }
+      schedule(t,100);
+    }
+  }
+  return {list,add,cancel,revoke,has:id=>threads.has(id),reserved:rid=>{forget();return !!find(rid)||done.has(rid);},
     wake(id){const t=threads.get(id);if(t){clearTimeout(t.timer);t.timer=null;schedule(t,350);}},
     get size(){return total;}};
 }

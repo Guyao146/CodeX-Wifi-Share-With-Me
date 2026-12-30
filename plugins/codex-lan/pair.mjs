@@ -18,12 +18,12 @@ function derive(privateKey,raw,hostKey,guestKey){
 const clean=s=>typeof s==='string'?s.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,55):'';
 const fail=()=>{throw Object.assign(Error('PAIR'),{code:'PAIR'});};
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
-export function pairing({verify,readKey,saveKey,settled,port=46885,alternate=port===46885?46883:0,connectMs=3200,retryMs=1400,ttl=120000,name=hostname()}){
+export function pairing({verify,readKey,saveKey,groups,settled,port=46885,alternate=port===46885?46883:0,connectMs=3200,retryMs=1400,ttl=120000,name=hostname()}){
   let current,last={stage:'idle'};
   const active=p=>!!p&&current===p&&Date.now()<p.until;
   function finish(p,stage='failed'){
     if(!p||current!==p)return;
-    current=null;last={stage,...(p.cross?{cross:true}:{})};
+    current=null;last={stage,...(p.managed?{managed:true}:{}),...(p.cross?{cross:true}:{})};
     if(!['done','idle'].includes(stage))Object.assign(last,diagnostic(p));
     clearTimeout(p.timer);clearTimeout(p.retry);clearTimeout(p.handshake);
     for(const server of p.servers)server.close();
@@ -32,7 +32,7 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,alternate=por
     settled?.();
   }
   function diagnostic(p){
-    return {role:p.role,attempts:p.attempts,route:p.route,reason:p.reason,listening:p.listening};
+    return {managed:p.managed,role:p.role,attempts:p.attempts,route:p.route,reason:p.reason,listening:p.listening};
   }
   function status(){
     if(!current)return last;
@@ -49,7 +49,7 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,alternate=por
     s.on('close',()=>finish(p,['handshake','identified'].includes(p.stage)?'handshakeClosed':'failed'));
     const host=p.role==='offer';
     const binding=s.exportKeyingMaterial(32,'EXPORTER-Codex-LAN-pair-v1',Buffer.alloc(0));
-    const tag=role=>createHmac('sha256',binding).update(role+'\0'+(p.cross?'codex-lan-cross-v1':p.account)).digest();
+    const tag=role=>createHmac('sha256',binding).update((p.managed?'managed:':'')+role+'\0'+(p.cross?'codex-lan-cross-v1':p.account)).digest();
     const send=obj=>s.write(JSON.stringify(obj)+'\n');
     const match=(role,v)=>hex(v)&&timingSafeEqual(tag(role),Buffer.from(v,'hex'));
     const show=peer=>{
@@ -73,19 +73,27 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,alternate=por
         }
         if(host){
           p.stage='identified';
-          send({proof:tag('offer').toString('hex'),name:clean(name)});
+          send({proof:tag('offer').toString('hex'),name:clean(name),...(p.managed?{invite:groups.offer(p.scope)}:{})});
         }else{
+          if(p.managed)p.draft=groups.propose(p.scope,v.invite);
           show(v.name);
           send({name:clean(name)});
         }
       }else if(host&&p.stage==='identified')show(v.name);
-      else if(host&&p.stage==='verify'&&v.request===true)p.stage='requested';
-      else if(!host&&p.stage==='requested'&&hex(v.key)){
+      else if(host&&p.stage==='verify'&&v.request===true){
+        if(p.managed){
+          p.entry=groups.inspect(p.scope,v.entry);
+          if(p.entry.name!==p.peer)fail();
+        }
+        p.stage='requested';
+      }
+      else if(!host&&p.stage==='requested'&&(p.managed?Array.isArray(v.roster):hex(v.key))){
         p.stage='saving';
         // Re-read the active account after the user compared this particular code.
         void verify().then(account=>{
           if(!active(p)||account!==p.account||s.destroyed)fail();
-          saveKey(Buffer.from(v.key,'hex'),p.cross);
+          if(p.managed)groups.joinGroup(p.scope,p.draft,v.roster);
+          else saveKey(Buffer.from(v.key,'hex'),p.cross);
           p.sockets.delete(s);s.end('{"saved":true}\n');
           finish(p,'done');
         }).catch(()=>finish(p));
@@ -95,13 +103,13 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,alternate=por
     s.on('data',chunk=>{
       try{
         buffer+=chunk;
-        if(buffer.length>1024)fail();
+        if(buffer.length>(p.managed?32768:1024))fail();
         let i;
         while((i=buffer.indexOf('\n'))>=0){
           const line=buffer.slice(0,i);buffer=buffer.slice(i+1);
           consume(JSON.parse(line));
         }
-      }catch{finish(p);}
+      }catch(e){finish(p,e.code==='BLOCKED'?'blocked':'failed');}
     });
     if(!host)send({proof:tag('join').toString('hex')});
   }
@@ -141,12 +149,15 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,alternate=por
     if(!active(p)){server.close();return;}
     if(ok)p.servers.push(server);
   }
-  async function begin(role,nets,cross=false,shared=false){
+  async function begin(role,nets,cross=false,shared=false,managed=false){
     if(current||!nets.length||!['offer','join'].includes(role))fail();
     const account=await verify();
     if(current||!account)fail();
     const {privateKey,publicKey}=generateKeyPairSync('x25519');
-    const p=current={role,nets,account,cross,prefix:cross?crossPrefix:prefix,privateKey,pub:encode(publicKey),id:randomBytes(16).toString('hex'),
+    const scope=cross?'cross':'same';
+    if(managed&&role==='offer')groups.offer(scope);
+    const marker=managed?(cross?'codex-lan-pair-mx ':'codex-lan-pair-ms '):(cross?crossPrefix:prefix);
+    const p=current={role,nets,account,cross,managed,scope,prefix:marker,privateKey,pub:encode(publicKey),id:randomBytes(16).toString('hex'),
       stage:role==='offer'?'opening':'looking',until:Date.now()+ttl,servers:[],sockets:new Set(),addresses:[],attempts:0};
     p.timer=setTimeout(()=>finish(p,'expired'),ttl);
     if(role==='join')return;
@@ -208,7 +219,7 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,alternate=por
     if(!active(p)||p.role!=='join'||!['looking','connecting','retrying'].includes(p.stage)||
        !p.nets.some(n=>n.has(ip)))return;
     if(!value.startsWith(p.prefix)){
-      if(!p.hostKey&&value.startsWith(p.cross?prefix:crossPrefix))p.reason='SCOPE';
+      if(!p.hostKey&&value.startsWith('codex-lan-pair-'))p.reason='SCOPE';
       return;
     }
     const hostKey=value.slice(p.prefix.length);
@@ -226,11 +237,16 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,alternate=por
     if(mode==='cancel'&&p.stage!=='sent')return finish(p,'idle');
     if(!active(p)||!p.socket||p.socket.destroyed)fail();
     if(mode==='request'&&p.role==='join'&&p.stage==='verify'){
-      p.stage='requested';p.socket.write('{"request":true}\n');
+      p.stage='requested';p.socket.write(JSON.stringify({request:true,...(p.managed?{entry:p.draft.entry}:{})})+'\n');
     }else if(mode==='approve'&&p.role==='offer'&&p.stage==='requested'){
       p.stage='checking';
       try{
         if(await verify()!==p.account||!active(p)||p.socket.destroyed)fail();
+        if(p.managed){
+          const roster=groups.invite(p.scope,p.entry);
+          p.stage='sent';p.socket.write(JSON.stringify({roster})+'\n');
+          return;
+        }
         const key=readKey(p.cross);
         if(!Buffer.isBuffer(key)||key.length!==32)fail();
         p.stage='sent';p.socket.write(JSON.stringify({key:key.toString('hex')})+'\n');

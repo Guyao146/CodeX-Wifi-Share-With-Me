@@ -49,6 +49,7 @@
 </div>
 <div id="warning" role="alert"></div>
 <nav id="list" aria-label="其他设备的会话"><div class="empty">正在检查本机账号…</div></nav>
+<button id="manageButton" hidden><svg><use href="#pc"/></svg>设备管理</button>
 <button id="pairButton" hidden><svg><use href="#network"/></svg><span id="pairLabel">添加设备</span></button>
 <footer><i class="dot"></i><span id="stamp">正在发现设备</span><span id="count"></span></footer>
 </aside>
@@ -97,6 +98,13 @@
 </section>
 </main>
 </div>
+<dialog id="memberDialog" aria-labelledby="memberTitle">
+<div class="pairHead"><svg><use href="#pc"/></svg><h2 id="memberTitle">设备管理</h2><button id="closeMember" aria-label="关闭设备管理">×</button></div>
+<div id="memberTabs"><button id="sameTab">同账号组</button><button id="crossTab">跨账号组</button></div>
+<p id="memberHint"></p><div id="members"></div>
+<p id="memberError" role="alert"></p>
+<div id="memberActions" class="pairActions"></div>
+</dialog>
 <dialog id="pairDialog" aria-labelledby="pairTitle" aria-describedby="pairMessage">
 <div class="pairHead"><svg><use href="#network"/></svg><h2 id="pairTitle"></h2><span id="pairTime"></span></div>
 <div id="pairSettings">

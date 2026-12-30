@@ -1,6 +1,6 @@
 {
   "$schema":"https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
-  "name":"codex-lan","version":"3.7.1",
+  "name":"codex-lan","version":"3.8.0",
   "description":"自动发现局域网中的可信设备。默认限同账号，可选择跨账号组和自定义服务商。在原电脑继续 Codex 会话。",
   "extensions":{"com.openai":{"requires_local_executor":true,"interface":{
     "displayName":"局域网会话","shortDescription":"自动发现设备，在原电脑继续会话",

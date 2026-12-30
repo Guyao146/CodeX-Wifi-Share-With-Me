@@ -38,19 +38,23 @@ export function localNets(){
   return out;
 }
 const failure=code=>Object.assign(new Error(code),{code});
-export function mesh({key,crossKey,handler,pair,pendingPair=false,nets=localNets(),port=TCP,discoveryPort=UDP,name=hostname(),system=process.platform,manual=false}){
+export function mesh({key,crossKey,handler,pair,groups,pendingPair=false,nets=localNets(),port=TCP,discoveryPort=UDP,name=hostname(),system=process.platform,manual=false}){
   const self=uid(),peers=new Map(),dialing=new Map(),sockets=new Set(),servers=[],senders=[];
   let disposed=false,udp,tick,problem='',count=0;
   const visible=ip=>nets.some(net=>net.has(ip));
   const incoming=new WeakMap();
-  function accept(socket,outgoing,expected,cross=false){
-    if(disposed||!visible(socket.remoteAddress)||socket.getProtocol()!=='TLSv1.3'||!socket.isSessionReused()){socket.destroy();return;}
+  const listening=!pendingPair||crossKey||groups?.enabled();
+  const approved=route=>!route||groups?.allowed(route);
+  function accept(socket,outgoing,expected,cross=false,route){
+    const me=route?.self||self;
+    const permitted=()=>route?approved(route):cross?!!crossKey:!pendingPair;
+    if(disposed||!permitted()||!visible(socket.remoteAddress)||socket.getProtocol()!=='TLSv1.3'||!socket.isSessionReused()){socket.destroy();return;}
     sockets.add(socket);
     const pending=new Map();
     socket.setEncoding('utf8');socket.setNoDelay(true);socket.setTimeout(7000);
     socket.on('error',()=>socket.destroy());socket.on('timeout',()=>socket.destroy());
     const send=obj=>{
-      if(socket.destroyed||socket.writableLength>2e6)return socket.destroy();
+      if(!permitted()||socket.destroyed||socket.writableLength>2e6)return socket.destroy();
       const str=JSON.stringify(obj);
       if(Buffer.byteLength(str)>1700000)return socket.destroy();
       socket.write(str+'\n');
@@ -58,7 +62,7 @@ export function mesh({key,crossKey,handler,pair,pendingPair=false,nets=localNets
     let peer,buffer='',active=0,heartbeat;
     function request(action,params={}){
       return new Promise((ok,no)=>{
-        if(socket.destroyed||pending.size>=10){no(failure('OFFLINE'));return;}
+        if(!permitted()||socket.destroyed||pending.size>=10){no(failure('OFFLINE'));return;}
         const rid=uid();
         const timer=setTimeout(()=>{pending.delete(rid);no(failure('TIMEOUT'));},26000);
         pending.set(rid,(data,error)=>{clearTimeout(timer);pending.delete(rid);error?no(failure(error)):ok(data);});
@@ -66,25 +70,42 @@ export function mesh({key,crossKey,handler,pair,pendingPair=false,nets=localNets
       });
     }
     const consume=line=>{
+      if(!permitted())return socket.destroy();
       const v=JSON.parse(line);
       if(!peer){
-        if(!/^[0-9a-f]{24}$/.test(v.hello)||v.hello===self||(expected&&v.hello!==expected))return socket.destroy();
+        if(!/^[0-9a-f]{24}$/.test(v.hello)||v.hello===me||(expected&&v.hello!==expected))return socket.destroy();
         const existing=peers.get(v.hello);
-        const preferred=outgoing===(self<v.hello);
-        if(existing&&(existing.preferred||!preferred))return socket.destroy();
+        if(!route&&groups?.routes().has(v.hello))return socket.destroy();
+        const preferred=outgoing===(me<v.hello);
+        if(existing&&!!existing.route===!!route&&(existing.preferred||!preferred))return socket.destroy();
         if(existing)existing.socket.destroy();
-        peer={id:v.hello,cross,preferred,name:label(v.name),system:label(v.system),extended:v.features===31,signals:v.signals===true,fork:v.fork===true,queue:v.queue===true,files:v.files===true,pictures:v.pictures===true,socket,request};
+        peer={id:v.hello,cross,preferred,route,name:route?.name||label(v.name),system:label(v.system),extended:v.features===31,signals:v.signals===true,fork:v.fork===true,queue:v.queue===true,files:v.files===true,pictures:v.pictures===true,socket,request};
+        if(route){
+          peer.publish=()=>send({roster:groups.roster(route)});
+          peer.depart=record=>{
+            peers.delete(peer.id);sockets.delete(socket);clearInterval(heartbeat);
+            socket.end(JSON.stringify({roster:[record]})+'\n',()=>socket.destroy());
+          };
+        }
         peers.set(peer.id,peer);
+        peer.publish?.();
         socket.setTimeout(24000);
         heartbeat=setInterval(()=>send({ping:1}),7000);
         return;
+      }
+      if(v.roster){
+        if(!route)return socket.destroy();
+        groups.sync(route,v.roster);return;
       }
       if(v.ping)return;
       if(v.reply){pending.get(v.reply)?.(v.data,v.error);return;}
       if(!/^[a-f0-9]{24}$/.test(v.rid)||!['list','view','send','watch','interrupt','models','create','fork','follow','signals','image','upload','discard','enqueue','outbox','unqueue'].includes(v.action))return socket.destroy();
       if(active>=6)return send({reply:v.rid,error:'LIMIT'});
       active++;
-      Promise.resolve().then(()=>handler(v.action,v.params,peer.cross?'cross:'+peer.id:peer.id)).then(
+      Promise.resolve().then(()=>{
+        if(!permitted()||socket.destroyed)throw failure('OFFLINE');
+        return handler(v.action,v.params,route?.owner||(peer.cross?'cross:'+peer.id:peer.id));
+      }).then(
         data=>send({reply:v.rid,data}),
         e=>send({reply:v.rid,error:/^[A-Z_]{1,25}$/.test(e.code)?e.code:'HOST'})
       ).finally(()=>active--);
@@ -103,36 +124,48 @@ export function mesh({key,crossKey,handler,pair,pendingPair=false,nets=localNets
       if(peer&&peers.get(peer.id)===peer)peers.delete(peer.id);
       for(const cb of pending.values())cb(null,'OFFLINE');
     });
-    send({hello:self,name,system,features:31,signals:true,fork:true,pictures:true,files:true,queue:true});
+    send({hello:me,name,system,features:31,signals:true,fork:true,pictures:true,files:true,queue:true});
   }
-  function dial(ip,id,targetPort=port,cross=false){
-    if(disposed||(cross?!crossKey:pendingPair)||!visible(ip)||id===self||peers.has(id)||dialing.has(ip)||dialing.size>10)return;
-    const s=tls.connect({...tlsOpts,host:ip,port:targetPort,pskCallback:()=>({identity:cross?crossMarker:marker,psk:cross?crossKey:key}),checkServerIdentity:()=>undefined},
-      ()=>{dialing.delete(ip);accept(s,true,id,cross);});
-    dialing.set(ip,s);
+  function dial(ip,id,targetPort=port,cross=false,route){
+    const target=route?'device:'+id:ip;
+    if(disposed||(route?!approved(route):cross?!crossKey:pendingPair)||!visible(ip)||id===self||peers.has(id)||dialing.has(target)||dialing.size>10)return;
+    const identity=route?'lan-device-v1 '+route.self:cross?crossMarker:marker;
+    const psk=route?.key||(cross?crossKey:key);
+    const s=tls.connect({...tlsOpts,host:ip,port:targetPort,pskCallback:()=>({identity,psk}),checkServerIdentity:()=>undefined},
+      ()=>{dialing.delete(target);accept(s,true,id,cross,route);});
+    dialing.set(target,s);
     s.setTimeout(4000);s.on('timeout',()=>s.destroy());
-    s.on('error',()=>s.destroy());s.on('close',()=>{if(dialing.get(ip)===s)dialing.delete(ip);});
+    s.on('error',()=>s.destroy());s.on('close',()=>{if(dialing.get(target)===s)dialing.delete(target);});
   }
   async function start(){
     if(!nets.length)throw failure('NETWORK');
-    if(!pendingPair||crossKey)for(const net of nets){
+    if(listening)for(const net of nets){
       const server=tls.createServer({...tlsOpts,handshakeTimeout:4000,pskCallback:(socket,identity)=>{
         if(!visible(socket.remoteAddress))return null;
+        if(identity.startsWith('lan-device-v1 ')){
+          const route=groups?.routes().get(identity.slice(14));
+          if(!route)return null;
+          incoming.set(socket,route);return route.key;
+        }
         if(identity===marker&&!pendingPair){incoming.set(socket,false);return key;}
         if(identity===crossMarker&&crossKey){incoming.set(socket,true);return crossKey;}
         if(!net.has(socket.remoteAddress))return null;
         return pair?.acceptKey?.(socket,identity)??null;
       }},s=>{
-        if(incoming.has(s))accept(s,false,undefined,incoming.get(s));
+        if(incoming.has(s)){
+          const r=incoming.get(s);
+          if(typeof r==='boolean')accept(s,false,undefined,r);
+          else accept(s,false,r.id,r.scope==='cross',r);
+        }
         else if(pair?.acceptPair)pair.acceptPair(s);
         else s.destroy();
       });
-      server.maxConnections=24;
+      server.maxConnections=140;
       server.on('tlsClientError',(_err,s)=>s.destroy());
       const listening=await new Promise(ok=>{server.on('error',()=>ok(false));server.listen(port,net.address,()=>ok(true));});
       if(listening)servers.push(server);
     }
-    if((!pendingPair||crossKey)&&!servers.length)throw failure('PORT');
+    if(listening&&!servers.length)throw failure('PORT');
     if(manual)return;
     udp=createSocket({type:'udp4',reuseAddr:true});
     udp.on('error',()=>{problem='UDP';});
@@ -140,6 +173,14 @@ export function mesh({key,crossKey,handler,pair,pendingPair=false,nets=localNets
       if(disposed||buf.length>180||!visible(src.address))return;
       const data=buf.toString('ascii');
       if(data.startsWith('codex-lan-pair-')){pair?.receive(data,src.address);return;}
+      const route=groups?.routes().get(data.slice(marker.length+1,marker.length+25));
+      if(route&&verify(route.key,data)===route.id){
+        if(!peers.has(route.id)&&!dialing.has('device:'+route.id)){
+          count++;dial(src.address,route.id,port,route.scope==='cross',route);
+          if(src.port===discoveryPort)udp.send(beacon(route.key,route.self),discoveryPort,src.address,()=>{});
+        }
+        return;
+      }
       const normal=!pendingPair&&verify(key,data);
       const id=normal||(crossKey&&verify(crossKey,data));
       if(!id||id===self||peers.has(id))return;
@@ -168,6 +209,7 @@ export function mesh({key,crossKey,handler,pair,pendingPair=false,nets=localNets
     if(disposed||!udp)return;
     if(!pendingPair)broadcast(beacon(key,self));
     if(crossKey)broadcast(beacon(crossKey,self));
+    for(const r of groups?.routes().values()||[])broadcast(beacon(r.key,r.self));
     const offer=pair?.invitation();
     if(offer)broadcast(offer);
   }
@@ -175,15 +217,37 @@ export function mesh({key,crossKey,handler,pair,pendingPair=false,nets=localNets
     for(const net of nets)if(net.address!==net.broadcast&&privateIP(net.broadcast))udp.send(data,discoveryPort,net.broadcast,()=>{});
     for(const s of senders)s.send(data,discoveryPort,group,()=>{});
   }
+  function resync(scope,goodbye){
+    for(const peer of peers.values()){
+      if(peer.route?.scope!==scope)continue;
+      if(goodbye){peer.depart(goodbye);continue;}
+      if(!approved(peer.route)){
+        peers.delete(peer.id);peer.socket.destroy();
+      }else peer.publish();
+    }
+    announce();
+  }
   function close(){
     disposed=true;clearInterval(tick);
     for(const s of [...servers,...senders,udp])try{s?.close();}catch{}
     for(const s of [...sockets,...dialing.values()])s.destroy();
     peers.clear();dialing.clear();
   }
+  // A scope can switch to per-device keys without dropping the other scope.
+  // Handshakes already in flight recheck the listener state in accept().
+  function retireLegacy(scope){
+    if(scope==='same')pendingPair=true;
+    else if(scope==='cross')crossKey=undefined;
+    else throw failure('REQUEST');
+    for(const peer of peers.values()){
+      if(peer.route||peer.cross!==(scope==='cross'))continue;
+      peers.delete(peer.id);peer.socket.destroy();
+    }
+    return !!servers.length===!!(!pendingPair||crossKey||groups?.enabled());
+  }
   function addCross(k){
     if(crossKey||pendingPair||!Buffer.isBuffer(k)||k.length!==32)return false;
     crossKey=k;announce();return true;
   }
-  return {start,close,announce,dial,peers,self,servers,addCross,stats:()=>({networkCount:nets.length,seen:count,problem})};
+  return {start,close,announce,resync,dial,peers,self,servers,addCross,retireLegacy,stats:()=>({networkCount:nets.length,seen:count,problem})};
 }

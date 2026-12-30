@@ -74,10 +74,10 @@ aside{position:relative}
 .lamp[data-state=stopped]{box-shadow:inset 0 0 0 1.4px var(--gold)}
 .lamp[data-state=stopped]:before{content:"";width:4px;height:4px;background:var(--gold)}
 #count{margin-left:auto}
-#pairButton{flex:none;justify-content:start;gap:9px;padding:9px 10px;margin:5px 0;color:var(--muted);font-size:13px}
+#manageButton,#pairButton{flex:none;justify-content:start;gap:9px;padding:9px 10px;margin:5px 0;color:var(--muted);font-size:13px}
 #pairButton.highlight{color:var(--green);background:var(--soft);font-weight:600}
-#pairDialog{width:min(420px,94vw);border:1px solid var(--line);border-radius:20px;padding:23px;background:var(--paper);color:var(--ink);box-shadow:0 16px 56px #0002}
-#pairDialog::backdrop{background:#12161d55}
+#memberDialog,#pairDialog{width:min(420px,94vw);border:1px solid var(--line);border-radius:20px;padding:23px;background:var(--paper);color:var(--ink);box-shadow:0 16px 56px #0002}
+#memberDialog::backdrop,#pairDialog::backdrop{background:#12161d55}
 .pairHead,.pairActions{display:flex;align-items:center;gap:10px}
 #pairTitle{font-size:18px;margin:0}
 #pairTime{margin-left:auto;font-size:12px;color:var(--muted)}
@@ -93,7 +93,24 @@ aside{position:relative}
 #pairDialog{max-height:90vh;overflow:auto}
 .pairActions{justify-content:flex-end;margin-top:20px}
 .pairActions button{padding:9px 16px;border:1px solid var(--line);border-radius:20px}
-#pairConfirm{background:var(--ink);color:var(--paper);border-color:transparent}
+#memberDialog{max-height:90dvh;overflow:auto;width:min(468px,94vw)}
+#memberTitle{font-size:18px;margin:0}
+#closeMember{margin-left:auto;font-size:22px;line-height:1}
+#memberTabs{display:flex;background:var(--soft);border-radius:11px;padding:3px;margin:16px 0}
+#memberTabs button{flex:1;font-size:13px}
+#memberTabs button[aria-pressed=true]{background:var(--paper);box-shadow:0 1px 5px #0002;font-weight:550}
+#memberHint,.memberEmpty,#members h3{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+#members h3{margin:18px 0 5px}
+.memberLine{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);padding:12px 0}
+.memberLine i{height:8px;width:8px;border-radius:50%;background:var(--line);flex:none}
+.memberLine .onlineLamp{background:var(--green)}
+.memberMeta{flex:1;min-width:0;overflow-wrap:anywhere}
+.memberMeta small{display:block;color:var(--muted);font-size:12px}
+.memberLine button{font-size:13px}
+#memberActions{flex-wrap:wrap}
+#memberActions button{padding:8px 13px;font-size:13px}
+#memberError,.memberDanger{color:var(--warn)}
+#memberActions .memberPrimary,#pairConfirm{background:var(--ink);color:var(--paper);border-color:transparent}
 .top{padding:0 18px;min-height:60px;gap:12px}
 #heading{font-size:16px;font-weight:570}
 #location{margin-left:auto;color:var(--muted);font-size:13px;max-width:43%;flex-shrink:0}
