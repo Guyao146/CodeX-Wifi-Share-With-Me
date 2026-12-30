@@ -52,7 +52,7 @@ async function init(){
    if(device&&id)initialRoute={device,id};
    sessionStorage.setItem('lan3',token);history.replaceState({},'','/');
   }else{
-   const init={appInfo:{name:'codex-lan',version:'3.7.0'},appCapabilities:{},protocolVersion:'2026-01-26'};
+   const init={appInfo:{name:'codex-lan',version:'3.7.1'},appCapabilities:{},protocolVersion:'2026-01-26'};
    layout();
    try{layout((await rpc('ui/initialize',init,3000))?.hostContext);}
    catch(e){if(typeof window.openai?.callTool==='function')legacy=true;else layout((await rpc('ui/initialize',init,3500))?.hostContext);}

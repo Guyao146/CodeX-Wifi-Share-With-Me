@@ -4,6 +4,31 @@ import {writeFileSync,renameSync,existsSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
 import {runtimeRoot} from './native.mjs';
 
+
+// A diagnostic hint only. Windows can also apply port, interface and policy
+// restrictions. Do not change rules or print process paths and network names.
+export function pairingNetworkSummary(){
+  if(process.platform!=='win32')return;
+  const ps=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
+  const script=[
+    "$ErrorActionPreference='Stop'",
+    "$profiles=@(Get-NetConnectionProfile | ForEach-Object { [string]$_.NetworkCategory } | Sort-Object -Unique)",
+    "$serviceId=(Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort 46884 -State Listen | Select-Object -First 1).OwningProcess",
+    "$exe=(Get-Process -Id $serviceId).Path",
+    "if(-not $exe -or (Split-Path -Leaf $exe) -ne 'node.exe'){throw 'runtime'}",
+    "$blocks=@(Get-NetFirewallApplicationFilter -Program $exe -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Get-NetFirewallRule | Where-Object { $_.Enabled -eq 'True' -and $_.Direction -eq 'Inbound' -and $_.Action -eq 'Block' })",
+    "[pscustomobject]@{profiles=$profiles;blocks=$blocks.Count} | ConvertTo-Json -Compress"
+  ].join('\n');
+  try{
+    const info=JSON.parse(execFileSync(ps,['-NoLogo','-NoProfile','-NonInteractive','-Command',script],
+      {windowsHide:true,timeout:9000,encoding:'utf8',stdio:['ignore','pipe','ignore']}));
+    const profiles=info.profiles.filter(s=>['Public','Private','DomainAuthenticated'].includes(s));
+    console.log('Windows 网络类型',profiles.join(' / ')||'未知');
+    if(info.blocks>0)console.log('检测到服务所用 Node.js 的入站阻止规则，请核对适用网络和端口。');
+    else console.log('没有查到 Node.js 专用入站阻止规则，端口是否可达仍需两端配对验证。');
+  }catch{console.log('无法读取 Windows 网络或防火墙摘要。');}
+}
+
 export function buildWindows(dir,home){
   const root=runtimeRoot(home,true);
   const system=process.env.SystemRoot;

@@ -120,8 +120,13 @@ export function mesh({key,crossKey,handler,pair,pendingPair=false,nets=localNets
         if(!visible(socket.remoteAddress))return null;
         if(identity===marker&&!pendingPair){incoming.set(socket,false);return key;}
         if(identity===crossMarker&&crossKey){incoming.set(socket,true);return crossKey;}
-        return null;
-      }},s=>incoming.has(s)?accept(s,false,undefined,incoming.get(s)):s.destroy());
+        if(!net.has(socket.remoteAddress))return null;
+        return pair?.acceptKey?.(socket,identity)??null;
+      }},s=>{
+        if(incoming.has(s))accept(s,false,undefined,incoming.get(s));
+        else if(pair?.acceptPair)pair.acceptPair(s);
+        else s.destroy();
+      });
       server.maxConnections=24;
       server.on('tlsClientError',(_err,s)=>s.destroy());
       const listening=await new Promise(ok=>{server.on('error',()=>ok(false));server.listen(port,net.address,()=>ok(true));});

@@ -4,7 +4,7 @@ import {mkdirSync,cpSync,readFileSync,writeFileSync,existsSync,renameSync,chmodS
 import {execFileSync,spawn} from 'node:child_process';
 import {randomBytes,createHmac} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {setupWindows} from './plugins/codex-lan/windows.mjs';
+import {setupWindows,pairingNetworkSummary} from './plugins/codex-lan/windows.mjs';
 import {setupDesktop} from './plugins/codex-lan/native.mjs';
 import {sharedAvailable} from './plugins/codex-lan/shared.mjs';
 import host from './plugins/codex-lan/host.cjs';
@@ -71,7 +71,19 @@ async function prepare(){
     }
     throw e;
   }
-  console.log('已安装局域网会话 3.7.0。',provider?'使用服务商模式。请打开「设备配对」加入跨账号组。':verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「加入设备组」并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
+  console.log('已安装局域网会话 3.7.1。',provider?'使用服务商模式。请打开「设备配对」加入跨账号组。':verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「加入设备组」并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
+}
+function reportPair(state){
+  const {role,stage,cross,attempts,route,reason,listening}=state.pairing||{};
+  console.log('配对诊断',role||'-',stage||'-','· 范围',role?(cross?'跨账号':'同账号'):'-',
+    '· 监听',listening?.join('/')||'-','· 连接端口',route||'-','· 尝试',attempts||0,'· 网络',reason||'-');
+}
+async function pairCheck(){
+  const s=await local('status');
+  console.log('系统',process.platform,'· Node.js',process.version,'· 服务',s.version,'· 本机网卡',s.networkCount,'· 在线设备',s.devices.length);
+  if(s.status)console.log(s.status);
+  reportPair(s);
+  pairingNetworkSummary();
 }
 async function doctor(){
   console.log('系统',process.platform,'· Node.js',process.version);
@@ -83,6 +95,7 @@ async function doctor(){
   console.log(await sharedAvailable(account)?'可连接本机共享进程。具体会话以面板标记为准。':'未检测到同账号共享进程。原生窗口可能只显示占用标记。');
   const state=await local('status');
   console.log('服务版本',state.version,'· 本机网卡',state.networkCount,'· 在线设备',state.devices.length,'· 匹配的发现通知',state.seen);
+  if(state.pairing?.stage&&state.pairing.stage!=='idle')reportPair(state);
   if(state.pairing?.member)console.log('跨账号组已启用。');
   else if(provider)console.log('请在「设备配对」中加入跨账号组。');
   else if(state.pairing?.pending)console.log('等待配对。打开局域网会话，点击「加入设备组」。');
@@ -91,7 +104,7 @@ async function doctor(){
   await host.withServer(async rpc=>{
     const {data}=await rpc('mcpServerStatus/list',{serverName:'codex-lan'});
     const p=data?.find(s=>s.name==='codex-lan');
-    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.resources?.some(r=>r.uri.endsWith('/auto-v37.html')))host.problem('VERSION');
+    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.resources?.some(r=>r.uri.endsWith('/auto-v371.html')))host.problem('VERSION');
     console.log('Codex 已加载新版侧栏入口和面板。');
   });
 }
@@ -107,9 +120,10 @@ async function main(){
   const [major,minor]=process.versions.node.split('.').map(Number);
   if(major<22||major===22&&minor<13)throw new Error('请安装 Node.js 22.13 或更高版本。');
   if(cmd==='stop'){await local('stop');console.log('本机局域网服务已停止。');return;}
+  if(cmd==='pair-check')return pairCheck();
   if(cmd==='doctor')return doctor();
   if(cmd==='desktop-setup')return process.platform==='win32'?setupWindows(dir):setupDesktop(settings().bin,dir);
-  if(!['install','open','start'].includes(cmd))throw new Error('用法 node lan.mjs [install | open | start | doctor | desktop-setup | stop]');
+  if(!['install','open','start'].includes(cmd))throw new Error('用法 node lan.mjs [install | open | start | doctor | pair-check | desktop-setup | stop]');
   if(cmd==='install')await prepare();
   await start();let status=await local('scan');
   console.log(status.status||'已启用自动发现。等待已授权的设备上线。');

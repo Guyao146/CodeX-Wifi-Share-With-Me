@@ -121,11 +121,117 @@ test('同账号组和跨账号组同时在线，第三台跨账号成员互通�
   assert.equal(old.peers.size,1);assert.equal(provider.peers.size,2);
   assert.equal(shared.peers.get(old.self).cross,false);
 });
+async function unusedPort(){
+  const server=createServer();
+  await new Promise(ok=>server.listen(0,ip,ok));
+  const number=server.address().port;
+  await new Promise(ok=>server.close(ok));
+  return number;
+}
+test('首个网卡地址不可用时改试同一邀请的其他地址，不切换到另一位邀请者',async t=>{
+  const {a,b,state}=await setup(t);
+  const other=pairing({verify:async()=>'other',port:await unusedPort()});
+  t.after(()=>other.close());
+  await other.begin('offer',nets,true);
+  const more=[{address:ip,has:x=>nets[0].has(x)||x==='127.0.0.2'}];
+  await a.begin('offer',nets,true);await b.begin('join',more,true);
+  const ad=a.invitation();
+  b.receive(ad,'127.0.0.2');
+  b.receive(other.invitation(),ip);
+  b.receive(ad,ip);b.receive(ad,ip);
+  await until(()=>a.status().stage==='verify');
+  assert.equal(b.status().code,a.status().code);
+  assert.equal(b.status().attempts,2);
+  assert.equal(other.status().stage,'waiting');
+  assert.equal(state.reads,0);
+  await b.act('cancel',b.status().id);
+  b.receive(ad,ip);
+  assert.equal(b.status().stage,'idle');
+});
+test('临时端口不可达时可用现有会话端口配对，临时连接始终不进入会话 RPC',async t=>{
+  const {a,state,key}=await setup(t);
+  const opts={key,manual:true,port:0,nets,handler:()=>assert.fail('unexpected RPC')};
+  const host=mesh({...opts,pair:a}),existing=mesh(opts);
+  t.after(()=>{existing.close();host.close();});
+  await host.start();await existing.start();
+  const port=host.servers[0].address().port;
+  existing.dial(ip,host.self,port);
+  await until(()=>host.peers.size===1&&existing.peers.size===1);
+  const b=pairing({verify:async()=>'other',saveKey:k=>{state.saved=k;},port:await unusedPort(),alternate:port,connectMs:500});
+  t.after(()=>b.close());
+  await a.begin('offer',nets,true,true);
+  await b.begin('join',nets,true);
+  b.receive(a.invitation(),ip);
+  await until(()=>a.status().stage==='verify');
+  assert.equal(b.status().code,a.status().code);
+  assert.equal(b.status().route,port);
+  assert.equal(b.status().attempts,2);
+  assert.equal(host.peers.size,1);
+  await assert.rejects(a.act('approve',a.status().id));
+  assert.equal(state.reads,0);
+  await b.act('request',b.status().id);
+  await until(()=>a.status().stage==='requested');
+  await a.act('approve',a.status().id);
+  await until(()=>a.status().stage==='done');
+  assert.deepEqual(state.saved,key);
+  assert.equal(host.peers.size,1);
+  assert.equal(existing.peers.size,1);
+});
+test('临时邀请在无常驻服务的设备上同时监听两个端口，结束后关闭',async t=>{
+  const port=await unusedPort(),alternate=await unusedPort();
+  const a=pairing({verify:async()=>'same',port,alternate});
+  const b=pairing({verify:async()=>'same',port:alternate});
+  t.after(()=>{a.close();b.close();});
+  await a.begin('offer',nets);await b.begin('join',nets);
+  assert.deepEqual(a.status().listening,[port,alternate]);
+  b.receive(a.invitation(),ip);
+  await until(()=>a.status().stage==='verify');
+  assert.equal(a.status().route,alternate);
+  await a.act('cancel',a.status().id);
+  await until(()=>b.status().stage==='failed');
+  for(const n of [port,alternate]){
+    const s=createServer();
+    await new Promise((ok,no)=>{s.once('error',no);s.listen(n,ip,ok);});
+    await new Promise(ok=>s.close(ok));
+  }
+});
+test('端口均不通时限制重试次数，报告网络阶段，取消后不再重试',async t=>{
+  const {a,state}=await setup(t);
+  const b=pairing({verify:async()=>'same',port:await unusedPort(),alternate:await unusedPort(),connectMs:160,retryMs:70});
+  t.after(()=>b.close());
+  await a.begin('offer',nets,true);await b.begin('join',nets,true);
+  b.receive(a.invitation(),ip);
+  await until(()=>b.status().stage==='unreachable');
+  assert.equal(b.status().attempts,4);
+  assert.ok(['TIMEOUT','REFUSED','NETWORK'].includes(b.status().reason));
+  assert.equal(b.status().code,undefined);
+  await b.begin('join',nets,true);
+  b.receive(a.invitation(),ip);
+  await until(()=>b.status().stage==='retrying');
+  await b.act('cancel',b.status().id);
+  await wait(160);
+  assert.equal(b.status().stage,'idle');
+  assert.equal(state.reads,0);
+});
+test('TCP 成功后握手中断，停止尝试其他路径',async t=>{
+  const {a,state}=await setup(t);
+  const server=createServer(s=>s.end());
+  await new Promise(ok=>server.listen(0,ip,ok));
+  t.after(()=>server.close());
+  await a.begin('offer',nets);
+  const b=pairing({verify:async()=>'same',port:server.address().port,alternate:a.status().listening[0]});
+  t.after(()=>b.close());
+  await b.begin('join',nets);
+  b.receive(a.invitation(),ip);
+  await until(()=>b.status().stage==='tls');
+  assert.equal(b.status().attempts,1);assert.equal(state.reads,0);
+  assert.equal(a.status().stage,'waiting');
+});
 test('不同账号或工作区不能入组',async t=>{
   const {a,b,state,connect}=await setup(t);
   state.b='other';await connect();
   assert.equal(a.status().stage,'mismatch');
-  await until(()=>b.status().stage==='failed');
+  await until(()=>b.status().stage==='mismatch');
   assert.equal(state.reads,0);assert.equal(state.saved,undefined);
 });
 test('撤销后旧按钮不能用于新的配对，临时连接不能自动重试',async t=>{

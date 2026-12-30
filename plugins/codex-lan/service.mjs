@@ -135,7 +135,7 @@ function status(){
   if(config.until&&config.until<=Date.now()){disconnect();state='OIDC';}
   for(const id of views.keys())if(!link?.peers.has(id))views.delete(id);
   const stats=link?.stats()||{};
-  return {version:'3.7.0',pairing:{...pair.status(),member:!!config.cross,provider:!!config.provider,pending:!!config.pairPending,disabled:!!config.until},pending:localFeed?.handle.pending()||0,local:hostname(),hosted:!state&&localFeed?localFeed.handle.hosted():undefined,status:state==='START'?'正在核对本机账号…':state?message({code:state}):stats.problem?message({code:stats.problem}):'',
+  return {version:'3.7.1',pairing:{...pair.status(),member:!!config.cross,provider:!!config.provider,pending:!!config.pairPending,disabled:!!config.until},pending:localFeed?.handle.pending()||0,local:hostname(),hosted:!state&&localFeed?localFeed.handle.hosted():undefined,status:state==='START'?'正在核对本机账号…':state?message({code:state}):stats.problem?message({code:stats.problem}):'',
     notices:alerts.status(),networkCount:stats.networkCount||0,seen:stats.seen||0,
     devices:link?[...link.peers.values()].map(p=>({id:p.id,name:p.name,cross:!!p.cross,system:p.system,fork:p.fork,files:p.files,queue:p.queue,events:p.events||[],titleRevision:p.titleRevision,
       lamps:p.signals&&Date.now()-(p.sampled||0)<22000?tracker(p).snapshot().map(({id,state})=>({id,state})):[]})):[]};
@@ -154,7 +154,7 @@ async function dispatch(action,args){
       const cross=args.mode.startsWith('cross-'),role=cross?args.mode.slice(6):args.mode;
       if(!link||state||closed||restartAfterPair)host.problem('PAIR');
       if(cross?(role==='join'&&config.cross):(config.provider||!!config.pairPending!==(role==='join')))host.problem('PAIR');
-      await pair.begin(role,localNets(),cross);
+      await pair.begin(role,localNets(),cross,!!link.servers.length);
       link?.announce();
     }else await pair.act(args.mode,args.id);
     return status().pairing;

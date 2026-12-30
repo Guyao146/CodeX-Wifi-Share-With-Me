@@ -18,29 +18,35 @@ function derive(privateKey,raw,hostKey,guestKey){
 const clean=s=>typeof s==='string'?s.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,'').trim().slice(0,55):'';
 const fail=()=>{throw Object.assign(Error('PAIR'),{code:'PAIR'});};
 const hex=s=>typeof s==='string'&&/^[0-9a-f]{64}$/.test(s);
-export function pairing({verify,readKey,saveKey,settled,port=46885,ttl=120000,name=hostname()}){
+export function pairing({verify,readKey,saveKey,settled,port=46885,alternate=port===46885?46883:0,connectMs=3200,retryMs=1400,ttl=120000,name=hostname()}){
   let current,last={stage:'idle'};
   const active=p=>!!p&&current===p&&Date.now()<p.until;
   function finish(p,stage='failed'){
     if(!p||current!==p)return;
     current=null;last={stage,...(p.cross?{cross:true}:{})};
-    clearTimeout(p.timer);
+    if(!['done','idle'].includes(stage))Object.assign(last,diagnostic(p));
+    clearTimeout(p.timer);clearTimeout(p.retry);clearTimeout(p.handshake);
     for(const server of p.servers)server.close();
     for(const socket of p.sockets)socket.destroy();
-    p.privateKey=null;
+    p.privateKey=null;p.psk=null;
     settled?.();
+  }
+  function diagnostic(p){
+    return {role:p.role,attempts:p.attempts,route:p.route,reason:p.reason,listening:p.listening};
   }
   function status(){
     if(!current)return last;
     const {id,role,stage,until,code,peer}=current;
-    return {id,role,stage,until,code,peer,cross:current.cross};
+    return {id,role,stage,until,code,peer,cross:current.cross,...diagnostic(current)};
   }
   function secure(p,s){
     if(!active(p)||p.socket!==s||!p.nets.some(n=>n.has(s.remoteAddress))||
        !s.isSessionReused()||s.getProtocol()!=='TLSv1.3')return s.destroy();
+    p.reason=undefined;
+    p.handshake=setTimeout(()=>finish(p,'handshakeTimeout'),7000);
     s.setTimeout(0);s.setNoDelay(true);s.setEncoding('utf8');
     s.on('error',()=>s.destroy());
-    s.on('close',()=>finish(p));
+    s.on('close',()=>finish(p,['handshake','identified'].includes(p.stage)?'handshakeClosed':'failed'));
     const host=p.role==='offer';
     const binding=s.exportKeyingMaterial(32,'EXPORTER-Codex-LAN-pair-v1',Buffer.alloc(0));
     const tag=role=>createHmac('sha256',binding).update(role+'\0'+(p.cross?'codex-lan-cross-v1':p.account)).digest();
@@ -51,6 +57,7 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,ttl=120000,na
       if(!p.peer)fail();
       const n=s.exportKeyingMaterial(6,'EXPORTER-Codex-LAN-code-v1',Buffer.alloc(0)).readUIntBE(0,6);
       p.code=String(n%100000000).padStart(8,'0').replace(/(.{4})/,'$1 ');
+      clearTimeout(p.handshake);
       p.stage='verify';
     };
     p.stage='handshake';
@@ -58,7 +65,12 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,ttl=120000,na
     function consume(v){
       if(!active(p)||++lines>4)fail();
       if(p.stage==='handshake'){
-        if(!match(host?'join':'offer',v.proof))return finish(p,'mismatch');
+        if(!match(host?'join':'offer',v.proof)){
+          if(!host)return finish(p,v.mismatch===true?'mismatch':'handshakeClosed');
+          p.stage='rejecting';
+          s.write('{"mismatch":true}\n',()=>finish(p,'mismatch'));
+          return;
+        }
         if(host){
           p.stage='identified';
           send({proof:tag('offer').toString('hex'),name:clean(name)});
@@ -93,57 +105,120 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,ttl=120000,na
     });
     if(!host)send({proof:tag('join').toString('hex')});
   }
-  async function begin(role,nets,cross=false){
+  // Called only by an invitation listener or the local mesh's PSK callback.
+  // Pairing sockets never enter the session RPC dispatcher.
+  function acceptKey(s,id){
+    const p=current;
+    if(!active(p)||p.role!=='offer'||p.stage!=='waiting'||!p.nets.some(n=>n.has(s.remoteAddress))||
+       typeof id!=='string'||!id.startsWith(p.prefix))return null;
+    try{
+      const guest=id.slice(p.prefix.length);
+      const psk=derive(p.privateKey,guest,p.pub,guest);
+      p.stage='connecting';p.socket=s;p.route=s.localPort;
+      p.sockets.add(s);
+      s.on('close',()=>{if(p.stage==='connecting')finish(p,'tls');});
+      return psk;
+    }catch{return null;}
+  }
+  function acceptPair(s){
+    const p=current;
+    if(!active(p)||p.socket!==s||p.role!=='offer')return s.destroy();
+    secure(p,s);
+  }
+  async function listen(p,net,number){
+    const server=tls.createServer({...options,handshakeTimeout:5000,
+      pskCallback:(s,id)=>net.has(s.remoteAddress)?acceptKey(s,id):null},acceptPair);
+    server.maxConnections=4;
+    server.on('tlsClientError',(_,s)=>s.destroy());
+    server.on('connection',s=>{
+      if(!active(p)||!net.has(s.remoteAddress))return s.destroy();
+      p.sockets.add(s);s.on('close',()=>p.sockets.delete(s));
+    });
+    const ok=await new Promise(resolve=>{
+      server.on('error',()=>resolve(false));
+      server.listen(number,net.address,()=>resolve(true));
+    });
+    if(!active(p)){server.close();return;}
+    if(ok)p.servers.push(server);
+  }
+  async function begin(role,nets,cross=false,shared=false){
     if(current||!nets.length||!['offer','join'].includes(role))fail();
     const account=await verify();
     if(current||!account)fail();
     const {privateKey,publicKey}=generateKeyPairSync('x25519');
     const p=current={role,nets,account,cross,prefix:cross?crossPrefix:prefix,privateKey,pub:encode(publicKey),id:randomBytes(16).toString('hex'),
-      stage:role==='offer'?'opening':'looking',until:Date.now()+ttl,servers:[],sockets:new Set()};
+      stage:role==='offer'?'opening':'looking',until:Date.now()+ttl,servers:[],sockets:new Set(),addresses:[],attempts:0};
     p.timer=setTimeout(()=>finish(p,'expired'),ttl);
     if(role==='join')return;
     for(const net of nets){
       if(!active(p))return;
-      const server=tls.createServer({...options,handshakeTimeout:5000,pskCallback:(s,id)=>{
-        if(!active(p)||p.stage!=='waiting'||!net.has(s.remoteAddress)||!id.startsWith(p.prefix))return null;
-        try{
-          const guest=id.slice(p.prefix.length);
-          const psk=derive(privateKey,guest,p.pub,guest);
-          p.stage='connecting';p.socket=s;
-          p.sockets.add(s);s.on('close',()=>finish(p));
-          return psk;
-        }catch{return null;}
-      }},s=>secure(p,s));
-      server.maxConnections=4;
-      server.on('tlsClientError',(_,s)=>s.destroy());
-      server.on('connection',s=>{
-        if(!active(p)||!net.has(s.remoteAddress))return s.destroy();
-        p.sockets.add(s);s.on('close',()=>p.sockets.delete(s));
-      });
-      const ok=await new Promise(resolve=>{
-        server.on('error',()=>resolve(false));
-        server.listen(port,net.address,()=>resolve(true));
-      });
-      if(!active(p)){server.close();return;}
-      if(ok)p.servers.push(server);
+      await listen(p,net,port);
+      // A pending device has no mesh listener. Only expose pairing here,
+      // and only for the lifetime of the manually opened invitation.
+      if(active(p)&&!shared&&alternate&&alternate!==port)await listen(p,net,alternate);
     }
-    if(!p.servers.length){finish(p,'port');return;}
+    if(!active(p))return;
+    if(!p.servers.length&&!shared){finish(p,'port');return;}
+    p.listening=[...new Set([...p.servers.map(s=>s.address().port),...(shared?[alternate]:[])])];
     p.stage='waiting';
+  }
+  function advance(p){
+    if(!active(p)||p.socket||!p.hostKey)return;
+    clearTimeout(p.retry);
+    // Only pre-connect network failures can advance to a different path.
+    // Try other interfaces for the same key before trying the alternate port.
+    const item=p.addresses.filter(a=>a.next<p.ports.length).sort((a,b)=>a.next-b.next)[0];
+    if(!item){
+      p.stage='retrying';
+      p.retry=setTimeout(()=>{
+        if(!active(p)||p.socket)return;
+        if(p.round>=2){finish(p,'unreachable');return;}
+        p.round++;
+        for(const a of p.addresses)a.next=0;
+        advance(p);
+      },retryMs);
+      return;
+    }
+    const number=p.ports[item.next++];
+    p.stage='connecting';p.route=number;p.attempts++;
+    let s,connected=false,reason='NETWORK';
+    try{
+      s=p.socket=tls.connect({...options,host:item.ip,port:number,
+        pskCallback:()=>({identity:p.prefix+p.pub,psk:p.psk}),checkServerIdentity:()=>undefined},
+        ()=>secure(p,s));
+    }catch{finish(p,'tls');return;}
+    p.sockets.add(s);
+    s.once('connect',()=>{connected=true;});
+    s.setTimeout(connectMs,()=>{reason='TIMEOUT';s.destroy();});
+    s.on('error',e=>{
+      if(e.code==='ECONNREFUSED')reason='REFUSED';
+      if(e.code==='ETIMEDOUT')reason='TIMEOUT';
+      s.destroy();
+    });
+    s.once('close',()=>{
+      p.sockets.delete(s);
+      if(!active(p)||p.socket!==s||p.stage!=='connecting')return;
+      if(connected){finish(p,'tls');return;}
+      p.socket=null;p.reason=reason;
+      advance(p);
+    });
   }
   function receive(value,ip){
     const p=current;
-    if(!active(p)||p.stage!=='looking'||!value.startsWith(p.prefix)||!p.nets.some(n=>n.has(ip)))return;
+    if(!active(p)||p.role!=='join'||!['looking','connecting','retrying'].includes(p.stage)||
+       !p.nets.some(n=>n.has(ip)))return;
+    if(!value.startsWith(p.prefix)){
+      if(!p.hostKey&&value.startsWith(p.cross?prefix:crossPrefix))p.reason='SCOPE';
+      return;
+    }
     const hostKey=value.slice(p.prefix.length);
-    let psk;
-    try{psk=derive(p.privateKey,hostKey,hostKey,p.pub);}catch{return;}
-    p.stage='connecting';
-    try{
-      const s=p.socket=tls.connect({...options,host:ip,port,pskCallback:()=>({identity:p.prefix+p.pub,psk}),
-        checkServerIdentity:()=>undefined},()=>secure(p,s));
-      p.sockets.add(s);
-      s.setTimeout(5000,()=>s.destroy());
-      s.on('error',()=>s.destroy());s.on('close',()=>finish(p));
-    }catch{finish(p);}
+    if(p.hostKey&&p.hostKey!==hostKey||p.addresses.some(a=>a.ip===ip)||p.addresses.length>=4)return;
+    if(!p.hostKey){
+      try{p.psk=derive(p.privateKey,hostKey,hostKey,p.pub);}catch{return;}
+      p.hostKey=hostKey;p.ports=[...new Set([port,alternate].filter(Boolean))];p.round=1;p.reason=undefined;
+    }
+    p.addresses.push({ip,next:0});
+    advance(p);
   }
   async function act(mode,id){
     const p=current;
@@ -163,6 +238,6 @@ export function pairing({verify,readKey,saveKey,settled,port=46885,ttl=120000,na
     }else fail();
   }
   function reset(){if(current)fail();last={stage:'idle'};}
-  return {begin,status,act,receive,reset,close:()=>finish(current),
+  return {begin,status,act,receive,acceptKey,acceptPair,reset,close:()=>finish(current),
     invitation:()=>active(current)&&current.stage==='waiting'?current.prefix+current.pub:undefined};
 }

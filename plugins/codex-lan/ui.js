@@ -265,7 +265,12 @@ function pairUI(p){
     requested:join?'请在已信任电脑上核对短码，点击「允许加入」。':'请再次确认两台电脑短码一致。只有在你本人发起配对时才允许加入。',
     checking:'正在复核本机账号…',sent:'已授权，正在等待新设备确认…',saving:'正在保存配对…',
     done:'两台设备已配对。稍后会话将出现在侧边栏，以后在同一局域网会自动连接。',
-    port:'临时配对端口不可用，请检查本机 TCP 46885 是否被占用。',
+    port:'邀请端无法监听配对端口，请检查本机 TCP 46885 和 46883 是否被占用。',
+    retrying:'已收到邀请，暂时无法连接，正在重试同一邀请的可用地址…',
+    unreachable:'已收到邀请，但无法连接邀请端。请在可信局域网内检查邀请端的 Node.js 入站权限、TCP 46885 和 46883，以及设备隔离设置。',
+    tls:'已连到对方，但未能建立 TLS 加密连接。请核对两端插件版本，检查端口占用或安全软件拦截后重新开启邀请。',
+    handshakeTimeout:'已建立加密连接，但对方未及时完成配对握手。请检查两端插件版本和网络连接后重新邀请。',
+    handshakeClosed:'短码生成前对方断开连接。请查看邀请端的配对提示，确认两端版本和共享范围一致后重试。',
     expired:'本次配对已超时，请在两台电脑上重新开始。',
     mismatch:'账号或工作区不一致，请确认两端的 Codex 登录后重试。',
     failed:'配对中断。请检查两端的账号、工作区与网络，确认设备是否在线后再试。'
@@ -280,6 +285,20 @@ function pairUI(p){
     descriptions.done='已加入跨账号组。组内所有在线电脑将自动互通，原同账号组保持不变。';
     descriptions.failed='配对中断。请检查网络、两端的配对模式及各自的本机登录或服务商设置。';
   }
+  if(p.stage==='connecting')descriptions.connecting='已发现对方，正在尝试建立加密连接…';
+  if(p.reason==='SCOPE'&&['looking','expired'].includes(p.stage)){
+    descriptions[p.stage]='发现了另一种共享范围的邀请。请在两台电脑上都选择「跨账号组」，或都使用同账号与工作区。';
+  }else if(p.stage==='expired'&&!p.attempts&&!p.route){
+    descriptions.expired=p.role==='offer'?'邀请超时。未收到有效的配对连接，请检查对方是否选择了相同共享范围，并确认本机允许局域网入站连接。':'没有收到配对邀请。请检查两端共享范围、同一私有子网与 UDP 46882。';
+  }
+  const networkHint={REFUSED:'对方拒绝连接',TIMEOUT:'连接超时',NETWORK:'网络不可达',SCOPE:'共享范围不同'};
+  const details=[];
+  if(p.listening?.length)details.push('监听 TCP '+p.listening.join(' / '));
+  if(p.route)details.push('连接 TCP '+p.route);
+  if(p.attempts)details.push('已尝试 '+p.attempts+' 次');
+  if(p.reason)details.push(networkHint[p.reason]||'');
+  $('pairDetail').textContent=details.join(' · ');
+  $('pairDetail').hidden=!details.length||leavingCross||done;
   $('pairMessage').textContent=leavingCross?'本机将断开跨账号连接并移除本机保存的跨账号组密钥。原同账号组会自动重连。已发出的任务不会撤销。':p.disabled?'当前使用独立 OpenAI 登录验证，请沿用原有设备组配置。':descriptions[p.stage]||'';
   $('pairPeer').hidden=!p.peer;
   $('pairPeer').textContent=p.peer?'对方设备 · '+p.peer:'';
