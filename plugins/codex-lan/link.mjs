@@ -43,6 +43,8 @@ export function mesh({key,crossKey,handler,pair,groups,pendingPair=false,nets=lo
   let disposed=false,udp,tick,problem='',count=0;
   const visible=ip=>nets.some(net=>net.has(ip));
   const incoming=new WeakMap();
+  const responses=new Map();
+  const seek='codex-lan-seek-v1';
   const listening=!pendingPair||crossKey||groups?.enabled();
   const approved=route=>!route||groups?.allowed(route);
   function accept(socket,outgoing,expected,cross=false,route){
@@ -172,6 +174,16 @@ export function mesh({key,crossKey,handler,pair,groups,pendingPair=false,nets=lo
     udp.on('message',(buf,src)=>{
       if(disposed||buf.length>180||!visible(src.address))return;
       const data=buf.toString('ascii');
+      if(data===seek){
+        const offer=pair?.invitation();
+        if(!offer)return;
+        const now=Date.now();
+        for(const [key,at] of responses)if(now-at>1500)responses.delete(key);
+        if(responses.has(src.address)||responses.size>=32)return;
+        responses.set(src.address,now);
+        udp.send(offer,discoveryPort,src.address,()=>{});
+        return;
+      }
       if(data.startsWith('codex-lan-pair-')){pair?.receive(data,src.address);return;}
       const route=groups?.routes().get(data.slice(marker.length+1,marker.length+25));
       if(route&&verify(route.key,data)===route.id){
@@ -190,8 +202,15 @@ export function mesh({key,crossKey,handler,pair,groups,pendingPair=false,nets=lo
         if(src.port===discoveryPort)udp.send(beacon(normal?key:crossKey,self),discoveryPort,src.address,()=>{});
       }
     });
-    await new Promise((ok,no)=>{udp.once('error',()=>no(failure('UDP')));udp.bind(discoveryPort,'0.0.0.0',ok);});
-    udp.setBroadcast(true);
+    // Discovery is optional for manual invites and previously approved peers.
+    try{
+      await new Promise((ok,no)=>{udp.once('error',no);udp.bind(discoveryPort,'0.0.0.0',ok);});
+      udp.setBroadcast(true);
+    }catch{
+      problem='UDP';
+      try{udp.close();}catch{}
+      udp=null;announce();tick=setInterval(announce,5000);return;
+    }
     for(const net of nets){
       try{
         udp.addMembership(group,net.address);
@@ -206,14 +225,21 @@ export function mesh({key,crossKey,handler,pair,groups,pendingPair=false,nets=lo
     announce();tick=setInterval(announce,5000);
   }
   function announce(){
-    if(disposed||!udp)return;
+    if(disposed||manual)return;
     if(!pendingPair)broadcast(beacon(key,self));
     if(crossKey)broadcast(beacon(crossKey,self));
-    for(const r of groups?.routes().values()||[])broadcast(beacon(r.key,r.self));
+    for(const r of groups?.routes().values()||[]){
+      broadcast(beacon(r.key,r.self));
+      if(r.address&&nets.some(n=>n.has(r.address)&&n.address!==r.address&&n.broadcast!==r.address)){
+        dial(r.address,r.id,port,r.scope==='cross',r);
+      }
+    }
+    if(pair?.status?.().stage==='looking')broadcast(seek);
     const offer=pair?.invitation();
     if(offer)broadcast(offer);
   }
   function broadcast(data){
+    if(!udp)return;
     for(const net of nets)if(net.address!==net.broadcast&&privateIP(net.broadcast))udp.send(data,discoveryPort,net.broadcast,()=>{});
     for(const s of senders)s.send(data,discoveryPort,group,()=>{});
   }

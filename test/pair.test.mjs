@@ -30,6 +30,56 @@ async function setup(t,ttl=10000){
   }
   return {a,b,state,key,connect};
 }
+test('查找端按邀请端 IPv4 直连，未获批准前不分发密钥，拒绝错组、错误地址和过期请求',async t=>{
+  const {a,b,state,key}=await setup(t);
+  state.b='provider:manual:test';
+  await a.begin('offer',nets,true);
+  assert.deepEqual(a.status().addresses,[ip]);
+  await b.begin('join',nets);
+  const first=b.status().id;
+  for(const addr of ['example.invalid','10.0.0.4',ip+':46885','',undefined]){
+    assert.throws(()=>b.direct(first,addr),{code:'PAIR_IP'});
+  }
+  b.direct(first,ip);
+  await until(()=>b.status().reason==='SCOPE');
+  assert.equal(a.status().stage,'waiting');
+  await b.act('cancel',first);
+  await b.begin('join',nets,true);
+  assert.throws(()=>b.direct(first,ip));
+  b.direct(b.status().id,ip);
+  await until(()=>a.status().stage==='verify');
+  assert.equal(a.status().code,b.status().code);
+  assert.equal(state.reads,0);assert.equal(state.saved,undefined);
+  assert.throws(()=>b.direct(b.status().id,ip));
+  await b.act('request',b.status().id);
+  await until(()=>a.status().stage==='requested');
+  await a.act('approve',a.status().id);
+  await until(()=>a.status().stage==='done');
+  assert.deepEqual(state.saved,key);
+});
+test('主动查找只在开启邀请时收到对应的公开邀请，不影响后续 TLS 短码校验',async t=>{
+  const {a,b}=await setup(t);
+  const probe=createSocket('udp4');
+  await new Promise(ok=>probe.bind(0,ip,ok));
+  const discoveryPort=probe.address().port;
+  await new Promise(ok=>probe.close(ok));
+  const d=mesh({nets:[{...nets[0],broadcast:ip}],key:randomBytes(32),pendingPair:true,pair:a,discoveryPort});
+  const send=createSocket('udp4');
+  t.after(()=>{send.close();d.close();});
+  let found;
+  const wrapped=a.receive;
+  a.receive=(msg,addr)=>{found=msg;wrapped(msg,addr);};
+  await d.start();
+  send.send('codex-lan-seek-v1',discoveryPort,ip);
+  await wait(80);assert.equal(found,undefined);
+  await a.begin('offer',nets,true);
+  send.send('codex-lan-seek-v1',discoveryPort,ip);
+  await until(()=>!!found);
+  assert.equal(found,a.invitation());
+  await b.begin('join',nets,true);b.receive(found,ip);
+  await until(()=>a.status().stage==='verify');
+  assert.equal(a.status().code,b.status().code);
+});
 test('配对需要两端确认同一加密连接，确认后能自动接入原会话网络',async t=>{
   const {a,b,state,key,connect}=await setup(t);
   await connect();

@@ -71,7 +71,7 @@ async function prepare(){
     }
     throw e;
   }
-  console.log('已安装局域网会话 3.8.0。',previous?.devices?'已保留设备管理配置。':provider?'使用服务商模式。请在「设备管理」中选择跨账号组。':verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「设备管理」，加入已有组并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
+  console.log('已安装局域网会话 3.8.1。',previous?.devices?'已保留设备管理配置。':provider?'使用服务商模式。请在「设备管理」中选择跨账号组。':verified?'已验证 OpenAI 登录，有效至 '+new Date(config.until).toLocaleString():pairPending?'请打开「局域网会话」→「设备管理」，加入已有组并核对短码。':'使用本机 Codex 登录与独立设备组密钥。');
 }
 function reportPair(state){
   const {role,stage,cross,attempts,route,reason,listening}=state.pairing||{};
@@ -81,8 +81,12 @@ function reportPair(state){
 async function pairCheck(){
   const s=await local('status');
   console.log('系统',process.platform,'· Node.js',process.version,'· 服务',s.version,'· 本机网卡',s.networkCount,'· 在线设备',s.devices.length);
-  if(s.status)console.log(s.status);
+  if(s.status||s.discoveryWarning)console.log(s.status||s.discoveryWarning);
   reportPair(s);
+  const modes={disabled:'不可用',empty:'未加入',left:'已退出',legacy:'旧版组',managed:'已入组'};
+  for(const [k,g] of Object.entries(s.pairing?.groups||{})){
+    console.log(k==='cross'?'跨账号组':'同账号组','·',modes[g.mode]||'未知');
+  }
   pairingNetworkSummary();
 }
 async function doctor(){
@@ -102,14 +106,14 @@ async function doctor(){
     if(g.mode==='left')console.log(name,'· 本机已退出');
   }
   if(state.pairing?.member)console.log('已启用旧版跨账号组。');
-  else if(provider)console.log('请在「设备配对」中加入跨账号组。');
+  else if(provider&&!state.pairing?.groups?.cross?.room)console.log('请在「设备管理」中创建或加入跨账号组。');
   else if(state.pairing?.pending)console.log('等待配对。打开「设备管理」加入已有组。');
   if(state.notices)console.log('系统通知',({all:'已开启',attention:'仅需处理',off:'关闭'})[state.notices.mode],state.notices.error||'');
-  if(state.status)console.log(state.status);
+  if(state.status||state.discoveryWarning)console.log(state.status||state.discoveryWarning);
   await host.withServer(async rpc=>{
     const {data}=await rpc('mcpServerStatus/list',{serverName:'codex-lan'});
     const p=data?.find(s=>s.name==='codex-lan');
-    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.tools.lan_devices||!p.resources?.some(r=>r.uri.endsWith('/auto-v38.html')))host.problem('VERSION');
+    if(!p?.tools?.lan_sessions||!p.tools.lan_notifications||!p.tools.lan_image||!p.tools.lan_upload||!p.tools.lan_enqueue||!p.tools.lan_pair||!p.tools.lan_devices||!p.resources?.some(r=>r.uri.endsWith('/auto-v381.html')))host.problem('VERSION');
     console.log('Codex 已加载新版侧栏入口和面板。');
   });
 }

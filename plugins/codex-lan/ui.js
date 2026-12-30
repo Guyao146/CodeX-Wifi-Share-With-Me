@@ -264,7 +264,7 @@ function memberUI(){
   }
   function ask(mode,row){
     $('memberError').textContent='';
-    pendingChange={mode,scope:scopeName,id:row?.id||'',room:g.room||'',name:row?.name||'',legacy:g.mode==='legacy'};
+    pendingChange={mode,scope:scopeName,id:row?.id||'',room:g.room||'none:'+g.mode,name:row?.name||'',legacy:g.mode==='legacy'};
     memberUI();$('cancelMember').focus();
   }
   const hint=$('memberHint');
@@ -296,7 +296,7 @@ function memberUI(){
   if(g.mode==='disabled')return;
   if(managed){
     for(const row of [...g.members].sort((a,b)=>Number(b.online)-Number(a.online)||a.name.localeCompare(b.name)))item(row,false);
-    if(!g.members.length)list.append(node('p','memberEmpty','暂无其他成员，可邀请信任的电脑加入。'));
+    if(!g.members.length)list.append(node('p','memberEmpty','还没有其他成员。只需一台电脑创建组，另一台请选择「加入已有组」。'));
   }
   if(g.blocks.length){
     list.append(node('h3','','本机黑名单'));
@@ -315,13 +315,14 @@ async function changeMembers(change){
   $('memberError').textContent='';
   const {mode,scope,id,room}=change;
   try{
-    pairInfo=await call('devices',{mode,scope,id,room});
+    pairInfo=await call('devices',{mode,scope,...(id?{id}:{}),room});
     pendingChange=null;
+    if(mode==='create'&&pairInfo.notice)$('memberError').textContent='已在本机创建，暂时无法连接。'+pairInfo.notice;
     if(['invite','join'].includes(mode)){
       memberDialog.close();$('pairError').textContent='';
       pairUI(pairInfo);pairDialog.showModal();
     }
-  }catch(e){$('memberError').textContent=e.message;}
+  }catch(e){pendingChange=null;$('memberError').textContent=e.message;}
   finally{pairBusy=false;pairRevision++;pairUI(pairInfo);memberUI();void update();}
 }
 function manage(scope){
@@ -399,13 +400,24 @@ function pairUI(p){
     descriptions.looking='正在查找来自设备管理的邀请…';
     descriptions.done='已加入设备组。设备名单会自动同步，黑名单仅保存在本机。';
   }
+  descriptions.direct='正在通过局域网地址获取邀请…';
+  const directBox=$('directBox'),address=$('directAddress');
+  directBox.hidden=!(active&&join&&['looking','direct'].includes(p.stage));
+  if(!directBox.hidden&&address.dataset.invitation!==p.id){
+    address.dataset.invitation=p.id;address.value='';
+  }
+  address.disabled=$('directConnect').disabled=pairBusy||p.stage!=='looking';
+  const hostIp=$('offerAddress');
+  hostIp.hidden=!(active&&!join&&p.stage==='waiting'&&p.addresses?.length);
+  const addressHint=hostIp.hidden?'':'本机直连 IP　'+p.addresses.join('　/　')+'。自动查找失败时，在另一台电脑输入同网段的地址。';
+  if(hostIp.textContent!==addressHint)hostIp.textContent=addressHint;
   if(p.stage==='connecting')descriptions.connecting='已发现对方，正在尝试建立加密连接…';
   if(p.reason==='SCOPE'&&['looking','expired'].includes(p.stage)){
     descriptions[p.stage]='请在两台电脑上都从「设备管理」发起，或都通过旧版配对入口发起，并选择相同共享范围。';
   }else if(p.stage==='expired'&&!p.attempts&&!p.route){
     descriptions.expired=p.role==='offer'?'邀请超时。未收到有效的配对连接，请检查对方是否选择了相同共享范围，并确认本机允许局域网入站连接。':'没有收到配对邀请。请检查两端共享范围、同一私有子网与 UDP 46882。';
   }
-  const networkHint={REFUSED:'对方拒绝连接',TIMEOUT:'连接超时',NETWORK:'网络不可达',SCOPE:'共享范围不同'};
+  const networkHint={DIRECT:'没有收到有效邀请。请确认邀请端已更新到 3.8.1、已点邀请设备且未超时。',DIRECT_TIMEOUT:'直连超时，请检查两台电脑能否互访，以及邀请端 TCP 46885 入站权限。',DIRECT_REFUSED:'对方拒绝直连，请确认 IP 正确，且对方正在邀请。',REFUSED:'对方拒绝连接',TIMEOUT:'连接超时',NETWORK:'网络不可达',SCOPE:'共享范围不同'};
   const details=[];
   if(p.listening?.length)details.push('监听 TCP '+p.listening.join(' / '));
   if(p.route)details.push('连接 TCP '+p.route);
@@ -440,17 +452,24 @@ function timeLeft(){
   const end=pairInfo?.until;
   $('pairTime').textContent=end?Math.max(0,Math.ceil((end-Date.now())/1000))+' 秒后失效':'';
 }
-async function pairAction(mode,id=''){
+async function pairAction(mode,id='',address){
   if(pairBusy)return;
   pairBusy=true;pairRevision++;
   $('pairError').textContent='';
   $('pairCancel').disabled=$('pairConfirm').disabled=true;
   try{
-    pairInfo=await call('pair',{mode,id});
+    pairInfo=await call('pair',{mode,id,...(address!==undefined?{address}:{})});
     if(['cancel','leave-cross','dismiss'].includes(mode))pairDialog.close();
   }catch(e){$('pairError').textContent=e.message;}
   finally{pairBusy=false;pairRevision++;pairUI(pairInfo);void update();}
 }
+$('directConnect').onclick=()=>{
+  if(pairInfo?.stage!=='looking'||pairBusy)return;
+  void pairAction('direct',pairInfo.id,$('directAddress').value.trim());
+};
+$('directAddress').onkeydown=e=>{
+  if(e.key==='Enter'&&!e.isComposing){e.preventDefault();$('directConnect').click();}
+};
 $('pairScope').onchange=$('pairRole').onchange=()=>{leavingCross=false;pairUI(pairInfo);};
 $('leaveCross').onclick=()=>{leavingCross=true;pairUI(pairInfo);};
 $('pairButton').onclick=()=>{
@@ -494,7 +513,7 @@ async function update(force=false){
       info.devices.push({id:'self',name:'本机 · '+info.local,system:'只读实况',lamps:hosted.filter(t=>t.state),titleRevision:hostRevision});
     }
     const alive=new Set(info.devices.map(d=>d.id));
-    $('warning').textContent=info.status||'';
+    $('warning').textContent=info.status||info.discoveryWarning||'';
     for(const id of states.keys())if(!alive.has(id)){
       states.delete(id);
       if(selected?.device===id)leave(info.status||'原电脑已离线，请等待重新连接。');

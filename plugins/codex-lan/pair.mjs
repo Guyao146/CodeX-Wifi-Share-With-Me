@@ -1,4 +1,5 @@
 import tls from 'node:tls';
+import {connect,createServer,isIPv4} from 'node:net';
 import {hostname} from 'node:os';
 import {constants,createHmac,createPublicKey,diffieHellman,generateKeyPairSync,hkdfSync,randomBytes,timingSafeEqual} from 'node:crypto';
 
@@ -37,7 +38,8 @@ export function pairing({verify,readKey,saveKey,groups,settled,port=46885,altern
   function status(){
     if(!current)return last;
     const {id,role,stage,until,code,peer}=current;
-    return {id,role,stage,until,code,peer,cross:current.cross,...diagnostic(current)};
+    const addresses=stage==='waiting'?current.servers.map(s=>s.address()).filter(a=>a?.port===port).map(a=>a.address):undefined;
+    return {id,role,stage,until,code,peer,addresses,cross:current.cross,...diagnostic(current)};
   }
   function secure(p,s){
     if(!active(p)||p.socket!==s||!p.nets.some(n=>n.has(s.remoteAddress))||
@@ -92,7 +94,7 @@ export function pairing({verify,readKey,saveKey,groups,settled,port=46885,altern
         // Re-read the active account after the user compared this particular code.
         void verify().then(account=>{
           if(!active(p)||account!==p.account||s.destroyed)fail();
-          if(p.managed)groups.joinGroup(p.scope,p.draft,v.roster);
+          if(p.managed)groups.joinGroup(p.scope,p.draft,v.roster,s.remoteAddress);
           else saveKey(Buffer.from(v.key,'hex'),p.cross);
           p.sockets.delete(s);s.end('{"saved":true}\n');
           finish(p,'done');
@@ -134,14 +136,30 @@ export function pairing({verify,readKey,saveKey,groups,settled,port=46885,altern
     secure(p,s);
   }
   async function listen(p,net,number){
-    const server=tls.createServer({...options,handshakeTimeout:5000,
+    const secureServer=tls.createServer({...options,handshakeTimeout:5000,
       pskCallback:(s,id)=>net.has(s.remoteAddress)?acceptKey(s,id):null},acceptPair);
-    server.maxConnections=4;
-    server.on('tlsClientError',(_,s)=>s.destroy());
-    server.on('connection',s=>{
+    secureServer.on('tlsClientError',(_,s)=>s.destroy());
+    const server=createServer(s=>{
       if(!active(p)||!net.has(s.remoteAddress))return s.destroy();
       p.sockets.add(s);s.on('close',()=>p.sockets.delete(s));
+      s.on('error',()=>s.destroy());
+      const timer=setTimeout(()=>s.destroy(),4000);
+      s.once('close',()=>clearTimeout(timer));
+      s.once('readable',()=>{
+        clearTimeout(timer);
+        const first=s.read(1);
+        if(!active(p)||!first||p.stage!=='waiting')return s.destroy();
+        if(number===port&&first[0]===0x3f){
+          s.setTimeout(2000,()=>s.destroy());
+          s.end(p.prefix+p.pub+'\n',()=>s.destroy());
+          return;
+        }
+        if(first[0]!==0x16)return s.destroy();
+        s.unshift(first);
+        secureServer.emit('connection',s);
+      });
     });
+    server.maxConnections=6;
     const ok=await new Promise(resolve=>{
       server.on('error',()=>resolve(false));
       server.listen(number,net.address,()=>resolve(true));
@@ -231,6 +249,37 @@ export function pairing({verify,readKey,saveKey,groups,settled,port=46885,altern
     p.addresses.push({ip,next:0});
     advance(p);
   }
+  function direct(id,ip){
+    const p=current;
+    if(!active(p)||p.id!==id||p.role!=='join'||p.stage!=='looking'||p.hostKey||p.probe)fail();
+    if(typeof ip!=='string'||!isIPv4(ip)||!p.nets.some(n=>n.has(ip)&&n.broadcast!==ip))
+      throw Object.assign(Error('PAIR_IP'),{code:'PAIR_IP'});
+    if((p.probes||0)>=6)throw Object.assign(Error('PAIR_LIMIT'),{code:'PAIR_LIMIT'});
+    p.probes=(p.probes||0)+1;
+    p.reason=undefined;p.stage='direct';
+    // This socket only retrieves the same public announcement sent over UDP.
+    // The actual connection still needs TLS and both short-code confirmations.
+    const s=p.probe=connect({host:ip,port,family:4});
+    let data='',reason='DIRECT';
+    p.sockets.add(s);
+    s.setTimeout(connectMs,()=>{reason='DIRECT_TIMEOUT';s.destroy();});
+    s.once('connect',()=>s.write('?'));
+    s.on('error',e=>{if(e.code==='ECONNREFUSED')reason='DIRECT_REFUSED';s.destroy();});
+    s.on('data',chunk=>{
+      data+=chunk.toString('ascii');
+      if(data.length>140)s.destroy();
+    });
+    s.once('end',()=>{
+      if(!active(p)||p.probe!==s||!/^codex-lan-pair-[a-z0-9]{2} [A-Za-z0-9_-]{59}\n$/.test(data))return;
+      p.probe=null;p.stage='looking';p.reason='DIRECT';
+      receive(data.trimEnd(),ip);
+    });
+    s.once('close',()=>{
+      p.sockets.delete(s);
+      if(!active(p)||p.probe!==s)return;
+      p.probe=null;p.stage='looking';p.reason=reason;
+    });
+  }
   async function act(mode,id){
     const p=current;
     if(!p||!id||id!==p.id)fail();
@@ -243,7 +292,7 @@ export function pairing({verify,readKey,saveKey,groups,settled,port=46885,altern
       try{
         if(await verify()!==p.account||!active(p)||p.socket.destroyed)fail();
         if(p.managed){
-          const roster=groups.invite(p.scope,p.entry);
+          const roster=groups.invite(p.scope,p.entry,p.socket.remoteAddress);
           p.stage='sent';p.socket.write(JSON.stringify({roster})+'\n');
           return;
         }
@@ -254,6 +303,6 @@ export function pairing({verify,readKey,saveKey,groups,settled,port=46885,altern
     }else fail();
   }
   function reset(){if(current)fail();last={stage:'idle'};}
-  return {begin,status,act,receive,acceptKey,acceptPair,reset,close:()=>finish(current),
+  return {begin,status,act,direct,receive,acceptKey,acceptPair,reset,close:()=>finish(current),
     invitation:()=>active(current)&&current.stage==='waiting'?current.prefix+current.pub:undefined};
 }

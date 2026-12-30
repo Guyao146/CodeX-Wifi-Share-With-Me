@@ -6,7 +6,7 @@ import host from './host.cjs';
 import {settings,origin,base} from './client.mjs';
 import {observer} from './signals.mjs';
 import {notifier} from './notify.mjs';
-import {deviceGroups} from './devices.mjs';
+import {checkGroupView,deviceGroups} from './devices.mjs';
 import {pairing} from './pair.mjs';
 import {savePair,saveCross} from './group.mjs';
 import {mesh,localNets} from './link.mjs';
@@ -122,7 +122,7 @@ async function discover(){
   if(closed)return;
   const k=await verify();
   const nets=localNets(),current=nets.map(n=>n.address+'/'+n.broadcast).join(',');
-  if(link&&current===netid&&k===account)return;
+  if(link&&current===netid&&k===account)return true;
   disconnect();netid=current;account=k;
   if(closed)return;
   if(!localFeed||localFeed.account!==k)localFeed={account:k,handle:conversations(k,host,{checkPeer,authorize:async peer=>{if(closed||state||await verify()!==k)host.problem('MISMATCH');checkPeer(peer);}})};
@@ -142,6 +142,8 @@ async function discover(){
     if(closed||!account){next.close();return;}
     link=next;state='';
   }catch(e){next.close();state=e.code||'NETWORK';}
+  // Identity verification succeeded even when the LAN listener is unavailable.
+  return true;
 }
 function refresh(){
   if(!refreshing)refreshing=discover().catch(e=>{state=e.code||'NETWORK';}).finally(()=>{refreshing=undefined;});
@@ -151,7 +153,7 @@ function status(){
   if(config.until&&config.until<=Date.now()){disconnect();state='OIDC';}
   for(const id of views.keys())if(!link?.peers.has(id))views.delete(id);
   const stats=link?.stats()||{};
-  return {version:'3.8.0',pairing:{...pair.status(),groups:groups.status(link?.peers),member:!!config.cross,provider:!!config.provider,pending:!!config.pairPending&&!config.devices?.same&&!config.devices?.cross?.room,disabled:!!config.until},pending:localFeed?.handle.pending()||0,local:hostname(),hosted:!state&&localFeed?localFeed.handle.hosted():undefined,status:state==='START'?'正在核对本机账号…':state?message({code:state}):stats.problem?message({code:stats.problem}):'',
+  return {version:'3.8.1',pairing:{...pair.status(),groups:groups.status(link?.peers),member:!!config.cross,provider:!!config.provider,pending:!!config.pairPending&&!config.devices?.same&&!config.devices?.cross?.room,disabled:!!config.until},pending:localFeed?.handle.pending()||0,local:hostname(),hosted:!state&&localFeed?localFeed.handle.hosted():undefined,status:state==='START'?'正在核对本机账号…':state?message({code:state}):'',discoveryWarning:stats.problem?message({code:stats.problem}):'',
     notices:alerts.status(),networkCount:stats.networkCount||0,seen:stats.seen||0,
     devices:link?[...link.peers.values()].map(p=>({id:p.id,name:p.name,cross:!!p.cross,system:p.system,fork:p.fork,files:p.files,queue:p.queue,events:p.events||[],titleRevision:p.titleRevision,
       lamps:p.signals&&Date.now()-(p.sampled||0)<22000?tracker(p).snapshot().map(({id,state})=>({id,state})):[]})):[]};
@@ -160,28 +162,32 @@ async function dispatch(action,args){
   if(action==='status')return status();
   if(action==='devices'){
     const {mode,scope,id,room}=args;
-    if(config.until||!['same','cross'].includes(scope)||scope==='same'&&config.provider)host.problem('MANAGE');
-    await refresh();
+    if(!['same','cross'].includes(scope))host.problem('REQUEST');
+    if(config.until||scope==='same'&&config.provider)host.problem('GROUP_SCOPE');
+    if(pair.status().id||restartAfterPair)host.problem('GROUP_PAIR');
+    const verified=await refresh();
+    if(closed)host.problem('LOCAL');
+    if(!verified||state&&!['NETWORK','PORT','UDP'].includes(state))host.problem(state||'LOGIN');
+    if(pair.status().id||restartAfterPair)host.problem('GROUP_PAIR');
     const view=groups.status(link?.peers)[scope];
-    if(closed||state||!link||pair.status().id||restartAfterPair||room!==(view.room||''))host.problem('MANAGE');
+    checkGroupView(view,room,mode);
+    if(mode!=='create'&&(state||!link))host.problem(state||'NETWORK');
     const busy=localFeed?.handle.pending()||localFeed?.handle.hosted().some(j=>j.running);
     if(mode==='block'||mode==='unblock'){
       groups.block(scope,id,mode==='block');link.resync(scope);
     }else if(mode==='create'||mode==='leave'){
-      if(busy)host.problem('BUSY');
+      if(busy)host.problem('GROUP_BUSY');
       if(mode==='create')groups.create(scope);
-      else{
-        if(!['legacy','managed'].includes(view.mode))host.problem('MANAGE');
-        groups.leave(scope,(k,row)=>link.resync(k,row));
-      }
+      else groups.leave(scope,(k,row)=>link.resync(k,row));
       pair.reset();
-      if(!link.retireLegacy(scope)){disconnect();state='START';await refresh();}
+      if(link&&!link.retireLegacy(scope)){disconnect();state='START';await refresh();}
     }else if(mode==='invite'||mode==='join'){
-      if(mode==='join'&&(busy||view.mode==='managed')||mode==='invite'&&view.mode!=='managed')host.problem('MANAGE');
+      if(mode==='join'&&busy)host.problem('GROUP_BUSY');
       await pair.begin(mode==='join'?'join':'offer',localNets(),scope==='cross',!!link.servers.length,true);
       link?.announce();
     }else host.problem('REQUEST');
-    return status().pairing;
+    const result=status();
+    return {...result.pairing,notice:result.status};
   }
   if(action==='pair'){
     if(config.until)host.problem('PAIR');
@@ -189,6 +195,10 @@ async function dispatch(action,args){
       await verify();
       if(!config.cross||pair.status().id||closed||localFeed?.handle.pending()||localFeed?.handle.hosted().some(j=>j.running))host.problem('PAIR');
       changeGroup(null);pair.reset();
+    }else if(args.mode==='direct'){
+      await verify();
+      if(closed||state||!link)host.problem(state||'NETWORK');
+      pair.direct(args.id,args.address);
     }else if(args.mode==='dismiss')pair.reset();
     else if(['offer','join','cross-offer','cross-join'].includes(args.mode)){
       await refresh();

@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {randomBytes} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createServer} from 'node:net';
-import {deviceGroups} from '../plugins/codex-lan/devices.mjs';
+import {checkGroupView,deviceGroups} from '../plugins/codex-lan/devices.mjs';
 import {mesh} from '../plugins/codex-lan/link.mjs';
 import {pairing} from '../plugins/codex-lan/pair.mjs';
 import {outbox} from '../plugins/codex-lan/queue.mjs';
@@ -29,6 +29,39 @@ function device(t,name,opts={}){
   t.after(()=>{d.link?.close();d.link=null;rmSync(base,{recursive:true,force:true});});
   return d;
 }
+test('跨账号组首次创建接受省略的空参数，已入组时缺少组编号不能覆盖或退出',t=>{
+  for(const opts of [{},{provider:true,pairPending:true},{cross:random()}]){
+    const d=device(t,'Windows',opts);
+    const before=d.groups.status().cross;
+    for(const room of [undefined,null,'','none:'+before.mode]){
+      checkGroupView(before,room,'create');
+      checkGroupView(before,room,'join');
+    }
+    assert.throws(()=>checkGroupView(before,'none:left','create'),{code:'GROUP_CHANGED'});
+    assert.throws(()=>checkGroupView(before,'unknown','create'),{code:'GROUP_CHANGED'});
+    d.groups.create('cross');d.reload();
+    const current=d.groups.status().cross;
+    assert.equal(current.mode,'managed');
+    for(const mode of ['leave','block','unblock','invite','create','join']){
+      for(const room of [undefined,'',null,'none:'+before.mode,'stale'])
+        assert.throws(()=>checkGroupView(current,room,mode),{code:'GROUP_CHANGED'});
+    }
+    checkGroupView(current,current.room,'invite');
+    assert.throws(()=>d.groups.create('cross'),{code:'GROUP_CHANGED'});
+    assert.equal(d.groups.status().cross.room,current.room);
+    if(opts.provider)assert.throws(()=>checkGroupView(d.groups.status().same,'','create'),{code:'GROUP_SCOPE'});
+  }
+});
+test('配置仅调整字段顺序时允许创建，实际内容变化时保留磁盘上的配置',t=>{
+  const d=device(t,'Windows'),file=join(d.base,'config.json');
+  writeFileSync(file,JSON.stringify(Object.fromEntries(Object.entries(d.config).reverse())));
+  d.groups.create('cross');
+  const changed=JSON.stringify({...d.config,token:random()});
+  writeFileSync(file,changed);
+  assert.throws(()=>d.groups.create('same'),{code:'GROUP_DISK'});
+  assert.equal(readFileSync(file,'utf8'),changed);
+  assert.equal(d.groups.status().same.mode,'legacy');
+});
 function add(a,b,k='same'){
   const draft=b.groups.propose(k,a.groups.offer(k));
   const rows=a.groups.invite(k,draft.entry);
@@ -56,7 +89,8 @@ test('同账号与跨账号管理组通过真实短码连接建立，成员身�
     t.after(()=>{host.close();guest.close();});
     await host.begin('offer',nets,cross,false,true);
     await guest.begin('join',nets,cross,false,true);
-    guest.receive(host.invitation(),ip);
+    if(cross)guest.direct(guest.status().id,ip);
+    else guest.receive(host.invitation(),ip);
     await until(()=>host.status().stage==='verify');
     assert.equal(host.status().code,guest.status().code);
     await guest.act('request',guest.status().id);
@@ -67,6 +101,9 @@ test('同账号与跨账号管理组通过真实短码连接建立，成员身�
     assert.equal(guest.status().stage,'done');
     const r=a.groups.routes().get(id(b,scope));
     assert.deepEqual(r.key,b.groups.routes().get(id(a,scope)).key);
+    assert.equal(r.address,ip);
+    assert.equal(b.groups.routes().get(id(a,scope)).address,ip);
+    assert.ok(!JSON.stringify(a.groups.roster(r)).includes(ip));
     assert.equal(a.groups.status()[scope].members[0].online,false);
     assert.ok(!JSON.stringify(a.groups.status()).includes(a.config.devices[scope].signer));
     assert.ok(!JSON.stringify(a.groups.roster(r)).includes(a.config.devices[scope].box));

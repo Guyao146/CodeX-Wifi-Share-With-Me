@@ -1,5 +1,7 @@
 import {createHash,createPrivateKey,createPublicKey,diffieHellman,generateKeyPairSync,hkdfSync,randomBytes,sign,verify} from 'node:crypto';
 import {hostname} from 'node:os';
+import {isDeepStrictEqual} from 'node:util';
+import {isIPv4} from 'node:net';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {commit} from './group.mjs';
@@ -49,6 +51,7 @@ function mergeRows(scope,slot,rows){
     if(prior&&prior.seq>=raw.seq)continue;
     const r=validate(scope,slot.room,raw);
     if(r.id===slot.self)fail();
+    if(slot.addresses)delete slot.addresses[r.id];
     slot.rows[r.id]=r;changed=true;
   }
   if(Object.keys(slot.rows).length>limit)fail('MEMBER_LIMIT');
@@ -72,10 +75,23 @@ function connections(devices){
       const context=JSON.stringify(['codex-lan-edge-v1',scope,slot.room,...[slot.self,id].sort()]);
       const key=Buffer.from(hkdfSync('sha256',dh,'',context,32));dh.fill(0);
       const owner=['device',scope,slot.room,id,r.seq].join(':');
-      map.set(id,{id,self:slot.self,scope,key,owner,name:r.name});
+      const address=slot.addresses?.[id];
+      map.set(id,{id,self:slot.self,scope,key,owner,name:r.name,address:isIPv4(address)?address:undefined});
     }
   }
   return map;
+}
+// Before enrollment there is no room id. A new panel sends the actual
+// pre-enrollment mode. Older bridges may omit empty strings entirely.
+export function checkGroupView(view,room,mode){
+  if(!view||view.mode==='disabled')fail('GROUP_SCOPE');
+  const stale=()=>fail('GROUP_CHANGED');
+  if(view.room){
+    if(room!==view.room||mode==='create'||mode==='join')stale();
+  }else{
+    if(room!=null&&room!==''&&room!=='none:'+view.mode)stale();
+    if(mode==='block'||mode==='invite'||(mode==='leave'&&view.mode!=='legacy'))stale();
+  }
 }
 export function deviceGroups({base,config,name=hostname(),changed=()=>{}}){
   let devices=config.devices||{},links=connections(devices);
@@ -88,7 +104,7 @@ export function deviceGroups({base,config,name=hostname(),changed=()=>{}}){
     const routes=connections(next);
     const file=join(base,'config.json');
     const disk=JSON.parse(readFileSync(file,'utf8'));
-    if(JSON.stringify(disk)!==JSON.stringify(config))fail();
+    if(!isDeepStrictEqual(disk,config))fail('GROUP_DISK');
     const updated={...config,devices:next};
     if(scope==='cross')delete updated.cross;
     commit(base,file,updated);
@@ -107,8 +123,15 @@ export function deviceGroups({base,config,name=hostname(),changed=()=>{}}){
     return {slot,entry};
   }
   function create(scope){
-    const {slot}=prepare(scope,randomBytes(12).toString('hex'));
-    save(scope,slot);
+    if(get(scope)?.room)fail('GROUP_CHANGED');
+    try{
+      const {slot}=prepare(scope,randomBytes(12).toString('hex'));
+      save(scope,slot);
+    }catch(e){
+      if(e.code==='MANAGE'||e.code?.startsWith('ERR_OSSL')||e.code?.startsWith('ERR_CRYPTO'))fail('GROUP_IDENTITY');
+      if(['ENOENT','EPERM','EACCES','EBUSY','EROFS','ENOSPC'].includes(e.code))fail('GROUP_WRITE');
+      throw e;
+    }
   }
   function offer(scope){
     const s=get(scope);
@@ -129,16 +152,22 @@ export function deviceGroups({base,config,name=hostname(),changed=()=>{}}){
     if(!r.active||r.id===s.self||s.rows[r.id]?.seq>=r.seq)fail();
     return r;
   }
-  function invite(scope,entry){
+  // Keep a local fallback for an approved peer. Never trust or propagate
+  // addresses from received member records.
+  function remember(slot,id,address){
+    if(isIPv4(address))(slot.addresses??={})[id]=address;
+  }
+  function invite(scope,entry,address){
     const r=inspect(scope,entry),slot=structuredClone(get(scope));
-    mergeRows(scope,slot,[r]);save(scope,slot);
+    mergeRows(scope,slot,[r]);remember(slot,r.id,address);save(scope,slot);
     return Object.values(slot.rows);
   }
-  function joinGroup(scope,draft,rows){
+  function joinGroup(scope,draft,rows,address){
     if(get(scope)?.room||!draft?.slot)fail();
     const {slot,host}=draft;
     mergeRows(scope,slot,rows);
     if(!slot.rows[host]?.active||slot.blocks[host]||!rows.some(r=>r.sig===draft.entry.sig))fail();
+    remember(slot,host,address);
     save(scope,slot);
   }
   function allowed(route){

@@ -9,9 +9,18 @@ import {entry,timeline,track} from './activity.mjs';
 import {signalReader,classify,jobSignal,signal} from './signals.mjs';
 const {problem,uuid}=host;
 export const errors={
-  MANAGE:'设备组已变化或设备身份无效，请重新查看设备管理。',
+  MANAGE:'无法验证设备记录，请在设备管理中刷新名单后重试。',
+  GROUP_SCOPE:'当前登录方式不支持此设备组。仅使用服务商的电脑请选择跨账号组。',
+  GROUP_CHANGED:'这个组的状态已更新。请核对最新名单后重新选择操作。',
+  GROUP_PAIR:'已有配对正在进行。请先完成或取消配对，再管理设备。',
+  GROUP_BUSY:'本机还有运行中的任务或待发消息，请处理完毕后再切换设备组。',
+  GROUP_DISK:'本机配置在服务启动后发生了变化。请先保存草稿并重启局域网会话服务。',
+  GROUP_WRITE:'未能读写本机设备组配置，请检查用户目录权限、文件占用和磁盘空间。',
+  GROUP_IDENTITY:'本机未能生成或校验设备身份，请检查计算机名和 Node.js 版本。',
   MEMBER_LIMIT:'此组已达到 64 条身份记录上限，请新建组后重新邀请。',
   BLOCKED:'本机已拉黑该设备。若需恢复，请先在设备管理中解除拉黑。',
+  PAIR_IP:'请输入邀请端显示的同一局域网 IPv4 地址，不含端口。',
+  PAIR_LIMIT:'本次直连尝试已达上限，请检查邀请端地址后重新查找。',
   PAIR:'配对已失效或与现有设备组冲突，请核对设备组设置后重试。',
   QUEUE_VERSION:'请先将两端的局域网会话升级到 3.5。',
   QUEUE_FULL:'队列已满。每条会话最多等候 12 条，所有队列附件合计最多 96 MiB。',
@@ -47,7 +56,7 @@ export const errors={
   MISMATCH:'账号或工作区发生变化，已断开连接。',
   NETWORK:'未找到可用的局域网 IPv4 网络，请检查 Wi-Fi 或网线。',
   PORT:'局域网连接端口 46883 已被占用。',
-  UDP:'无法使用局域网发现端口 UDP 46882，请检查网络设置。',
+  UDP:'UDP 46882 自动发现不可用。可在查找邀请时输入对方的局域网 IP 直连。',
   OFFLINE:'原电脑已离线，或账号发生切换。请等待重新连接。',
   HOST:'无法读取原电脑上的会话，请检查原电脑的 Codex 状态。',
   MODEL:'宿主机当前不支持所选模型或思考强度，请刷新后重新选择。',
